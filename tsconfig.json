@@ -1,0 +1,19 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "types": [
+      "node"
+    ],
+    "target": "ES2023",
+    "module": "NodeNext",
+    "skipLibCheck": true,
+    "noEmit": true,
+    "resolveJsonModule": true,
+    "erasableSyntaxOnly": true,
+    "allowImportingTsExtensions": true,
+    "esModuleInterop": true
+  },
+  "include": [
+    "server/**/*.ts"
+  ]
+}

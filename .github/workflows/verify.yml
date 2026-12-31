@@ -1,0 +1,56 @@
+name: 知识采集台验收
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    name: 类型、采集流程与界面
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: ci-root-${{ github.run_id }}
+          MYSQL_DATABASE: knowledge_collector_test_${{ github.run_id }}
+          MYSQL_USER: collector_ci
+          MYSQL_PASSWORD: ci-only-${{ github.run_id }}
+        ports:
+          - 33366:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    env:
+      DATABASE_URL: mysql://collector_ci:ci-only-${{ github.run_id }}@127.0.0.1:33366/knowledge_collector_test_${{ github.run_id }}
+      CHECKPOINT_DISABLE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+      - name: 安装固定依赖
+        run: pnpm install --frozen-lockfile
+      - name: 校验数据模型与生成测试客户端
+        run: |
+          pnpm exec prisma validate
+          pnpm db:generate
+      - name: 类型与浏览器脚本检查
+        run: |
+          pnpm typecheck
+          for file in public/*.js scripts/*.mjs tests/*.mjs; do node --check "$file"; done
+      - name: 测试库迁移
+        run: pnpm db:migrate
+      - name: 采集、隔离、加密与导出验收
+        run: COLLECT_TEST_DATABASE_URL="$DATABASE_URL" pnpm test
+      - name: 桌面与手机交互检查
+        run: |
+          npm install --prefix "$RUNNER_TEMP/browser" --no-audit --no-fund playwright-core@1.55.0
+          NODE_PATH="$RUNNER_TEMP/browser/node_modules" node tests/browser.check.mjs

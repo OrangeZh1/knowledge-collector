@@ -1,0 +1,40 @@
+{
+  "name": "knowledge-collector",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "dev": "node --watch --env-file-if-exists=.env server/main.ts",
+    "start": "node --env-file-if-exists=.env server/main.ts",
+    "typecheck": "tsc --noEmit",
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate deploy",
+    "db:local": "node scripts/db-local.mjs",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "3.1172.0",
+    "@iconify-json/lucide": "1.2.114",
+    "@prisma/client": "6.19.3",
+    "busboy": "1.6.0",
+    "h3": "1.15.11",
+    "qiniu": "7.15.2",
+    "qrcode": "1.5.4",
+    "yazl": "3.3.1",
+    "zod": "4.4.3"
+  },
+  "devDependencies": {
+    "@types/busboy": "1.5.4",
+    "@types/node": "24.10.2",
+    "@types/qrcode": "1.5.6",
+    "@types/yazl": "3.3.0",
+    "esbuild": "0.28.2",
+    "prisma": "6.19.3",
+    "typescript": "5.9.3"
+  },
+  "packageManager": "pnpm@11.25.0",
+  "engines": {
+    "node": ">=24.12 <25"
+  }
+}

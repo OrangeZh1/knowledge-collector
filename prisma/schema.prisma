@@ -1,0 +1,84 @@
+generator client {
+  provider = "prisma-client-js"
+  binaryTargets = ["native", "debian-openssl-3.0.x"]
+}
+datasource db {
+  provider = "mysql"
+  url = env("DATABASE_URL")
+}
+model Project {
+  id        String @id @default(uuid()) @db.Char(36)
+  company   String @db.VarChar(100)
+  title     String @db.VarChar(100)
+  intro     String @db.Text
+  revision  Int @default(1)
+  reviewRev Int @default(1)
+  reviewExpires DateTime?
+  samples Sample[]
+  closed    Boolean @default(false)
+  expires   DateTime
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  questions Question[]
+  @@index([updatedAt])
+}
+model Question {
+  id        Int @id @default(autoincrement())
+  projectId String @db.Char(36)
+  project   Project @relation(fields:[projectId], references:[id])
+  label     String @db.VarChar(80)
+  prompt    String @db.Text
+  position  Int
+  followup  String @default("") @db.VarChar(300)
+  entries   Entry[]
+  @@unique([projectId,position])
+}
+model Entry {
+  id         String @id @default(uuid()) @db.Char(36)
+  questionId Int
+  question   Question @relation(fields:[questionId],references:[id])
+  contributor String @db.VarChar(80)
+  requestKey String @db.VarChar(80)
+  text       String @db.MediumText
+  testQuestion String @default("") @db.VarChar(500)
+  expected String? @db.Text
+  createdAt  DateTime @default(now())
+  files      Attachment[]
+  @@unique([questionId,requestKey])
+  @@index([createdAt])
+}
+model Attachment {
+  id        String @id @default(uuid()) @db.Char(36)
+  entryId   String @db.Char(36)
+  entry     Entry @relation(fields:[entryId],references:[id])
+  filename  String @db.VarChar(220)
+  size      Int
+  digest    String @db.Char(64)
+  kind      String @db.VarChar(20)
+  @@index([entryId])
+}
+model Login {
+  token  String @id @db.Char(64)
+  expiry DateTime
+  @@index([expiry])
+}
+model Sample {
+  id        String @id @default(uuid()) @db.Char(36)
+  projectId String @db.Char(36)
+  project   Project @relation(fields:[projectId],references:[id])
+  query     String @db.VarChar(500)
+  answer    String @db.Text
+  source    String @db.VarChar(500)
+  visible   Boolean @default(false)
+  result    String @default("pending")
+  comment   String? @db.Text
+  ratedAt   DateTime?
+  createdAt DateTime @default(now())
+  @@index([projectId,visible])
+}
+model Log {
+  id        Int @id @default(autoincrement())
+  subject   String @db.VarChar(128)
+  action    String @db.VarChar(64)
+  createdAt DateTime @default(now())
+}

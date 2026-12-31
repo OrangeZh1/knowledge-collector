@@ -1,0 +1,6 @@
+allowBuilds:
+  '@prisma/engines': true
+  '@prisma/client': false
+  prisma: true
+  esbuild: true
+  vue-demi: false
