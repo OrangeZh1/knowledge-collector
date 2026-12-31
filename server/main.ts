@@ -20,9 +20,28 @@ configured()
 loadStorageSettings()
 checkStorage()
 await db.$connect()
+// 首装期间仅允许无业务数据的预览。逐表确认迁移完成后再开始服务。
+async function schemaReady(){
+ try{
+  await db.$queryRawUnsafe('SELECT p.reviewRev,p.reviewExpires,q.followup,e.testQuestion,e.expected,a.digest,s.visible,l.token,g.action FROM Project p JOIN Question q JOIN Entry e JOIN Attachment a JOIN Sample s JOIN Login l JOIN Log g LIMIT 0')
+  return true
+ }catch{return false}
+}
+let ready=await schemaReady(),retryAfter=Date.now()+5000
 app.use(eventHandler(async event=>{
  const path=getRequestURL(event).pathname
  setResponseHeaders(event,{'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','Cache-Control':'no-store','X-Frame-Options':'DENY',"Content-Security-Policy":"default-src 'self'; connect-src 'self' https://upload-z2.qiniup.com; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'"})
+ if(!ready&&Date.now()>=retryAfter){retryAfter=Date.now()+5000;ready=await schemaReady()}
+ if(!ready&&!assets[path]&&!path.startsWith('/lucide/')){
+   const preview=['/fill','/review'].includes(path)&&getRequestURL(event).searchParams.get('preview')==='1'
+   if(!preview){
+     event.node.res.statusCode=503
+     setResponseHeaders(event,{'Retry-After':'60'})
+     if(path==='/healthz'||path.startsWith('/api/'))return {ready:false,message:'采集服务尚未开放'}
+     setResponseHeaders(event,{'Content-Type':'text/html; charset=utf-8'})
+     return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>知识采集台 · 准备中</title><link rel="icon" href="/mark.svg"><link rel="stylesheet" href="/ui.css"><main class="error-page"><img src="/mark.svg" width="48" alt=""><h1>知识采集台</h1><p>服务准备中，暂未开放正式提交。</p><div class="line"><a class="btn primary" href="/fill?preview=1">填写页预览</a><a class="btn" href="/review?preview=1">验收页预览</a></div></main></html>'
+   }
+ }
  if(path.startsWith('/api/'))return api(event)
  if(path==='/healthz'){
    await db.project.count()
