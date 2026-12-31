@@ -17,6 +17,8 @@ const files=['server/main.mjs','server/'+lib]
 const banner="import {createRequire as _makeRequire} from 'node:module';import {fileURLToPath as _localFile} from 'node:url';const require=_makeRequire(import.meta.url),__dirname=_localFile(new URL('.',import.meta.url)),__filename=_localFile(import.meta.url);"
 await build({
  entryPoints:['server/main.ts'],bundle:true,platform:'node',target:'node24',format:'esm',mainFields:['module','main'],
+ // 七牛 SDK 的可选代理插件仅用于 URLLIB_ENABLE_PROXY。此包只使用直连。
+ external:['proxy-agent'],
  outfile:join(dest,'server/main.mjs'),sourcemap:false,banner:{js:banner},legalComments:'inline',minifySyntax:true,
  define:{'process.env.NODE_ENV':'"production"'}
 })

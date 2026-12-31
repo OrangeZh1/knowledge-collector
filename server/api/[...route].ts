@@ -184,7 +184,7 @@ export default defineEventHandler(async(event)=>{
           if(archiveStream.destroyed)return
           readAttachment(file).then(stream=>{
            if(archiveStream.destroyed){stream.destroy();return}
-           stream.once('error',err=>zip.emit('error',err))
+           stream.once('error',(err:Error)=>zip.emit('error',err))
            done(null,stream)
           },err=>done(err,Readable.from([])))
         })
