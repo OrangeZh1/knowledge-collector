@@ -91,6 +91,8 @@ dialog header{padding:15px 22px;border-bottom:1px solid var(--line)}
 .input-with{border:1px solid #d6deea;display:flex;gap:11px;border-radius:11px;padding:0 14px;align-items:center;color:#75849b;min-height:51px}
 .input-with:focus-within{box-shadow:0 0 0 4px #4356d414;border-color:#596bef}
 .input-with input:not([type=checkbox]){background:none;padding:11px 0;border:0;box-shadow:none;color:var(--ink);font-size:15px}
+/* Edge 自带的密码显示控件与表单的切换按钮重复。 */
+#password::-ms-reveal{display:none}
 .input-with+.input-with{margin-top:16px}
 .input-with+label{margin-top:23px}
 #loginerror{min-height:36px;color:#ae3041;font-size:13px;padding-top:5px}

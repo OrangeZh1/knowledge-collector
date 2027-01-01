@@ -32,6 +32,14 @@ export function modal(title,body,wide=false){
  if(!dialog.open)dialog.showModal()
 }
 dialog.addEventListener('close',()=>{const msg=$('#notice');if(msg)document.body.appendChild(msg)})
+// 生产环境的 H3 响应可能只有状态码。登录失败时不展示上游的原始错误。
+function loginFailure(status){
+ if(status===401)return '账号或密码错误，请重新输入'
+ if(status===429)return '登录尝试过于频繁，请稍后再试'
+ if(status===403)return '请从本站登录页重新登录'
+ if(status===400)return '请检查账号和密码的填写格式'
+ return '登录服务暂时不可用，请稍后再试'
+}
 export async function api(route,data,token,signal){
  const current=epoch
  if(!signal&&data===undefined)signal=activeRead.signal
@@ -39,6 +47,7 @@ export async function api(route,data,token,signal){
  const response=await fetch('/api/'+route,{method:data===undefined?'GET':'POST',signal,headers:{'X-Collector':'1',...(multi?{}:{'Content-Type':'application/json'}),...(token?{'X-Form-Key':token}:{})},body:multi?data:JSON.stringify(data)})
  const result=await response.json().catch(()=>null)
  if(current!==epoch)throw new DOMException('页面已切换','AbortError')
+ if(route==='login'&&(!response.ok||result?.logged!==true))throw Error(loginFailure(response.status))
  if(!response.ok){
    if(response.status===401&&!token&&path!=='/login')location.replace('/login?to='+encodeURIComponent(path+location.search))
    throw Error(result?.message||'请求失败，请稍后重试')
@@ -61,12 +70,13 @@ function login(){
    <label for="username">账号</label>
    <div class="input-with">${icon('user-round',19)}<input id="username" name="username" placeholder="请输入账号" required maxlength="120" autocomplete="username"></div>
    <label for="password">密码</label>
-   <div class="input-with">${icon('lock-keyhole',19)}<input id="password" name="password" placeholder="请输入密码" required type="password" maxlength="255" autocomplete="current-password"><button type="button" class="ghost square" id="reveal" aria-label="显示密码">${icon('eye')}</button></div>
+   <div class="input-with">${icon('lock-keyhole',19)}<input id="password" name="password" placeholder="请输入密码" required type="password" maxlength="255" autocomplete="current-password" aria-describedby="loginerror"><button type="button" class="ghost square" id="reveal" aria-controls="password" aria-label="显示密码">${icon('eye')}</button></div>
    <div id="loginerror" role="alert"></div>
    <button type="submit" class="primary login-submit">登 录 ${icon('arrow-right',19)}</button>
   </form></section>
  </main>`
- const pw=$('#password')
+ const pw=$('#password'),message=$('#loginerror')
+ $('#signin').oninput=()=>{message.textContent=''}
  $('#reveal').onclick=e=>{
   const show=pw.type==='password';pw.type=show?'text':'password'
   e.currentTarget.innerHTML=icon(show?'eye-off':'eye');e.currentTarget.setAttribute('aria-label',show?'隐藏密码':'显示密码')
@@ -75,13 +85,18 @@ function login(){
   e.preventDefault()
   const form=e.currentTarget
   run($('.login-submit'),async()=>{
-   $('#loginerror').textContent=''
+   message.textContent=''
+   const username=$('#username')
+   username.readOnly=pw.readOnly=true
    try{
-    await api('login',Object.fromEntries(new FormData(form)))
+    await api('login',Object.fromEntries(new FormData(form)),undefined,AbortSignal.timeout(15000))
     let next=params.get('to')||'/'
     if(!/^\/(?:projects|task|new|inbox|logs|storage)?(?:\?[^#]*)?$/.test(next))next='/'
     location.replace(next)
-   }catch(err){$('#loginerror').textContent=err.message}
+   }catch(err){
+    message.textContent=err.name==='TimeoutError'?'登录超时，请重试':
+     err instanceof TypeError?'无法连接登录服务，请检查网络后重试':err.message
+   }finally{username.readOnly=pw.readOnly=false}
   })
  }
 }
