@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { Prisma } from '@prisma/client'
-import {activeEntries,entryFields,history,ownerOf,parseEntry,recordScope,repeated,saveEntry,transitionEntry,viewerLink} from '../utils/records.ts'
+import {activeEntries,entryFields,history,ownerOf,parseEntry,recordScope,saveEntry,transitionEntry,viewerLink} from '../utils/records.ts'
 import { Readable } from 'node:stream'
 import { access } from 'node:fs/promises'
 import { extname } from 'node:path'
@@ -17,6 +17,9 @@ function normalizeFiles<T extends {files:{kind:string}[]}>(rows:T[]){
  return rows
 }
 
+function adminRows<T extends {ownerDigest:string|null,files:{kind:string}[]}>(rows:T[]){
+ return normalizeFiles(rows).map(({ownerDigest,...row})=>({...row,canSupplement:!!ownerDigest}))
+}
 const form=z.object({
  company:field(100),title:field(100),intro:z.string().trim().max(1200).default(''),
  days:z.number().int().min(1).max(365),
@@ -61,15 +64,18 @@ export default defineEventHandler(async(event)=>{
   }
   if(path==='intake'||path==='upload-ticket'||scope==='records'){
    const token=getRequestHeader(event,'x-form-key')||''
-   requireThat(/^[a-f0-9-]{36}\.[a-zA-Z0-9_-]{43}$/.test(token),'链接不完整，请使用原始采集链接',404)
+   const viewer=!!getRequestHeader(event,'x-view-key')
+   if(viewer)requireThat(!post&&(path==='intake'||scope==='records')&&!getRequestHeader(event,'x-submitter-key'),'该链接仅供查看',403)
+   requireThat(viewer?/^[a-f0-9-]{36}$/.test(token):/^[a-f0-9-]{36}\.[a-zA-Z0-9_-]{43}$/.test(token),'链接不完整，请使用原始采集链接',404)
    const where={id:uuid(token.split('.')[0])}
    const p=await db.project.findUnique({where,include:structure})
-   checkAccess(p,token)
-   if(scope==='records'){
+   requireThat(p,'采集链接无效',404)
+   if(!viewer)checkAccess(p,token)
+   if(viewer||scope==='records'){
     const where=recordScope(event,p)
-    const viewer=!!getRequestHeader(event,'x-view-key')
+    if(path==='intake')return {title:p.title,company:p.company}
     throttle('records:'+p.id,500)
-    if(!id&&!post)return normalizeFiles(await db.entry.findMany({where,select:entryFields,orderBy:{updatedAt:'desc'}}))
+    if(!id&&!post)return normalizeFiles(await db.entry.findMany({where,select:{...entryFields,note:!viewer},orderBy:{updatedAt:'desc'}}))
     const rowId=uuid(id)
     if(action&&!post){
      const file=await db.attachment.findFirst({where:{id:uuid(action),entryId:rowId,...(viewer?{active:true}:{}),entry:where}})
@@ -96,12 +102,9 @@ export default defineEventHandler(async(event)=>{
     const input=parseEntry(fields)
     const owner=ownerOf(event,p)
     requireThat(p.questions.some(q=>q.id===input.data.questionId),'栏目不属于这份采集表')
-    const existing=await repeated(db,input,owner)
-    if(existing)return {id:existing,repeat:true}
     if(input.editId){
      const entry=await db.entry.findFirst({where:{id:input.editId,ownerDigest:owner,questionId:input.data.questionId},select:{revision:true,status:true}})
      requireThat(entry,'无权修改此记录',404)
-     requireThat(entry.revision===input.revision&&['submitted','modified','supplement'].includes(entry.status),'记录已更新或已锁定，请重新查看',409)
     }
     const result=await saveEntry(p,input,owner,cloud?await cloudParts(cloud.items):local!.parts)
     keep=!result.repeat
@@ -147,10 +150,10 @@ export default defineEventHandler(async(event)=>{
     return QRCode.toBuffer(url,{width:360,margin:2,errorCorrectionLevel:'M'})
    }
    if(!post&&!action){
-    const rows=await db.entry.findMany({where:{question:{projectId:p.id}},select:entryFields,orderBy:{createdAt:'desc'}})
+    const rows=await db.entry.findMany({where:{question:{projectId:p.id}},select:{...entryFields,ownerDigest:true},orderBy:{createdAt:'desc'}})
     const samples=await db.sample.findMany({where:{projectId:p.id},orderBy:{createdAt:'asc'}})
     const reviewLink=p.reviewExpires&&p.reviewExpires>new Date()?origin+'/review#'+reviewKey(p):null
-    return {...projectView(p),intro:p.intro,questions:p.questions,rows:normalizeFiles(rows),link:origin+'/fill#'+tokenFor(p),viewerLink:viewerLink(p),viewerRev:p.viewerRev,samples,reviewLink,reviewExpires:p.reviewExpires}
+    return {...projectView(p),intro:p.intro,questions:p.questions,rows:adminRows(rows),link:origin+'/fill#'+tokenFor(p),viewerLink:viewerLink(p),viewerRev:p.viewerRev,samples,reviewLink,reviewExpires:p.reviewExpires}
    }
    if(post&&action==='viewer'){
     const data=z.object({issue:z.boolean(),viewerRev:z.number().int()}).parse(await readBody(event))
@@ -248,13 +251,13 @@ export default defineEventHandler(async(event)=>{
     const keyword=String(q.q||'').trim().slice(0,80)
     const where:Prisma.EntryWhereInput={...activeEntries,
      ...(q.project?{question:{projectId:uuid(q.project)}}:{}),
-     ...(keyword?{OR:[{contributor:{contains:keyword}},{text:{contains:keyword}},{question:{label:{contains:keyword}}},{files:{some:{filename:{contains:keyword}}}},{question:{project:{company:{contains:keyword}}}}]}:{})
+     ...(keyword?{OR:[{contributor:{contains:keyword}},{text:{contains:keyword}},{question:{label:{contains:keyword}}},{files:{some:{active:true,filename:{contains:keyword}}}},{question:{project:{company:{contains:keyword}}}}]}:{})
     }
     const [count,rows,projects]=await Promise.all([
-     db.entry.count({where}),db.entry.findMany({where,orderBy:{updatedAt:'desc'},select:entryFields,skip:(page-1)*12,take:12}),
+     db.entry.count({where}),db.entry.findMany({where,orderBy:{updatedAt:'desc'},select:{...entryFields,ownerDigest:true},skip:(page-1)*12,take:12}),
      db.project.findMany({select:{id:true,company:true,title:true},orderBy:{updatedAt:'desc'}})
     ])
-    return {rows:normalizeFiles(rows),projects,count}
+    return {rows:adminRows(rows),projects,count}
   }
   if(scope==='files'&&id&&!post){
     const f=await db.attachment.findUnique({where:{id:uuid(id)}})
@@ -267,6 +270,7 @@ export default defineEventHandler(async(event)=>{
   if(error instanceof z.ZodError)throw createError({statusCode:400,message:'请检查填写内容及长度'})
   if(error.statusCode&&error.statusCode<500){
    setResponseStatus(event,error.statusCode)
+   if(isError(error)&&error.statusCode===409&&error.data?.conflict===true)return {message:error.message,conflict:true}
    return {message:isError(error)&&!error.unhandled&&!error.cause?error.message:'请检查提交内容'}
   }
   console.error('collector request error',error.code||error.name)

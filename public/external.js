@@ -1,5 +1,5 @@
 import {app,$,$$,esc,api,icon,format,toast,run,brand,path,blank,loading,bytes,modal,dialog} from './app.js'
-import {workspace} from './drafts.js'
+import {workspace,reselected,missingFiles} from './drafts.js'
 import {editRecord,renderRecords} from './records.js'
 const [token,access='']=location.hash.slice(1).split('~')
 const viewer=access.startsWith('view.')
@@ -27,38 +27,41 @@ const examples=[
  [/限制|边界|禁止/,'活动仅限南城店。未经门店确认不承诺名额，不使用“保证见效”等绝对化表述。']
 ]
 const drafts=new Map(),custom=[]
-let active,task,client='',lastReceipt,extra,adding=0,sending=false
+let active,task,client='',lastReceipt,extra,sending=false
 const sizeLimit=512*1024*1024
 const key=()=>crypto.randomUUID()
 const b64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0))
 const fresh=()=>({text:'',files:[],testQuestion:'',expected:'',requestKey:key(),uploads:new Map(),slice:0})
-const has=d=>!!d&&(d.text.trim()||d.files.length||d.testQuestion.trim()||d.expected.trim())
+const has=d=>!!d&&(d.text.trim()||d.files.length||d.missing?.length||d.testQuestion.trim()||d.expected.trim())
 const sections=()=>[...task.questions.filter(x=>!x.supplementary||x.showFollowup),...custom]
 const pending=()=>sections().filter(x=>has(drafts.get(x.id)))
 export async function mount(){
  app.innerHTML=loading
  if(path==='/review')await review()
  else{
-  task=preview?example:await api('intake',undefined,token)
+  task=preview?example:await request('intake')
+  if(viewer)return openRecords()
   extra=task.questions.find(x=>x.supplementary)
   // 已提交的自定义原文不对外回显，单独展示管理员要求补交的栏目。
   if(extra?.followup)extra.showFollowup=true
   active=(sections().find(q=>q.followup)||sections().find(q=>!q.filled)||sections()[0]).id
-  if(viewer)return openRecords()
   if(!preview){
    device=await workspace(token,access.startsWith('mine.')?access.slice(5):'',task.title)
    const state=device.saved
    if(state){
     client=state.client||''
-    custom.push(...state.custom);adding=Math.min(0,...custom.map(q=>q.id))
+    custom.push(...state.custom)
+    if(extra&&state.drafts.some(([id])=>id===extra.id))extra.showFollowup=true
     for(const [id,d] of state.drafts){
      if(sections().some(q=>q.id===id))drafts.set(id,{...fresh(),...d})
     }
     for(const [id,d] of state.edits)edits.set(id,{files:[],uploads:new Map(),...d})
     if(sections().some(q=>q.id===state.active)&&!sections().some(q=>q.followup))active=state.active
    }
-   device.watch(()=>pending().length||edits.size||custom.some(q=>!q.filled)?
-    {active,client,custom,drafts:[...drafts],edits:[...edits]}:null)
+   device.watch(()=>({
+    active,client,custom:custom.filter(q=>!q.filled||has(drafts.get(q.id))),
+    drafts:[...drafts].filter(([,draft])=>has(draft)),edits:[...edits]
+   }))
    if(device.isPersonal)return openRecords()
   }
   render()
@@ -70,18 +73,45 @@ function render(){
  const d=drafts.get(active)
  const done=list.filter(x=>x.filled&&!x.followup).length
  const sample=examples.find(([re])=>re.test(q.label))?.[1]||'例如，南城店周末提供一对一讲解，每场 45 分钟，需提前 48 小时预约。请按实际情况写清时间、对象与限制。'
- app.innerHTML=`<header class="outside-header"><div class="public-title">${brand}${preview?'<small>表单预览，提交不会保存</small>':'<button id="my-records">'+icon('history',16)+'我的提交记录</button>'}</div></header><main class="public">
+ if(!$('.fillbody'))app.innerHTML=`<header class="outside-header"><div class="public-title">${brand}${preview?'<small>表单预览，提交不会保存</small>':'<button id="my-records">'+icon('history',16)+'我的提交记录</button>'}</div></header><main class="public">
  <section class="cover"><div class="cover-content"><div class="line">${icon('building-2',16)}${esc(task.company)}</div>
  <h1>${esc(task.title)}</h1><p class="break">${esc(task.intro)}</p>${preview?'':`<p class="deadline">${icon('clock-3',15)} 截止 ${format(task.expires)}</p>`}</div><img src="/folder.png" alt=""></section>
- ${lastReceipt?.error?`<div class="warnbox break" role="alert">${esc(lastReceipt.error)}</div>`:
-   lastReceipt?.success?`<div class="receipt" role="status">${icon('circle-check')}<span class="flex">${esc(lastReceipt.success)}</span>${preview?'':'<button id="view-receipt" class="link">查看记录</button>'}</div>`:''}
+ <div id="receipt-slot" hidden></div>
  <div class="fillbody">
- <div class="card pad filllist"><div class="between"><h2>采集目录</h2><small>${done} / ${list.length} 已填</small></div><progress value="${done}" max="${list.length}"></progress><div class="choices">
- ${list.map((x,i)=>`<button data-cat="${x.id}" aria-pressed="${active===x.id}" class="filter-row"><span class="step-num">${String(i+1).padStart(2,'0')}</span><span class="flex">${esc(x.label)}</span><span data-ind="${x.id}">${x.followup?'<span class="tag warn">待补</span>':x.filled?icon('circle-check',17):active===x.id?icon('chevron-right',16):''}</span></button>`).join('')}
- </div><button class="new-topic" id="new-topic">${icon('plus',17)}添加自定义主题</button>
+ <div class="card pad filllist"><div class="between"><h2>采集目录</h2><small id="filled-count"></small></div><progress></progress><div class="choices"></div><button class="new-topic" id="new-topic">${icon('plus',17)}添加自定义主题</button>
  <button id="all" class="primary full">${icon('send',16)}<span>提交全部已填内容</span></button>
  </div>
- <form id="submit" class="card pad stack">
+ <form id="submit" class="card pad stack"></form></div></main>`
+ const slot=$('#receipt-slot')
+ slot.hidden=!lastReceipt
+ slot.innerHTML=lastReceipt?.error?`<div class="warnbox break" role="alert">${esc(lastReceipt.error)}</div>`:
+  lastReceipt?.success?`<div class="receipt" role="status">${icon('circle-check')}<span class="flex">${esc(lastReceipt.success)}</span>${preview?'':'<button id="view-receipt" class="link">查看记录</button>'}</div>`:''
+ $('#filled-count').textContent=done+' / '+list.length+' 已填'
+ const track=$('.filllist progress')
+ track.max=list.length;track.value=done
+ const choices=$('.filllist .choices')
+ const previousScroll=choices.scrollTop
+ const existing=new Map($$('[data-cat]').map(el=>[Number(el.dataset.cat),el]))
+ list.forEach((x,i)=>{
+  let item=existing.get(x.id)
+  if(!item){
+   item=document.createElement('button')
+   item.dataset.cat=x.id;item.className='filter-row'
+   item.innerHTML='<span class="step-num"></span><span class="flex"></span><span data-ind="'+x.id+'"></span>'
+  }
+  if(item!==choices.children[i])choices.insertBefore(item,choices.children[i]||null)
+  existing.delete(x.id)
+  item.setAttribute('aria-pressed',String(active===x.id))
+  item.querySelector('.step-num').textContent=String(i+1).padStart(2,'0')
+  item.querySelector('.flex').textContent=x.label
+  item.disabled=false
+ })
+ existing.forEach(el=>el.remove())
+ choices.scrollTop=previousScroll
+ for(const el of $$('#new-topic,#all,#my-records'))el.disabled=false
+ const form=$('#submit')
+ form.scrollTop=0
+ form.innerHTML=`
  <div class="between draft-line"><small id="draft-status" aria-live="polite">${esc(device?.notice())}</small>${preview?'':'<button type="button" class="link" id="discard">清空本栏草稿</button>'}</div>
  <div class="subject"><div class="between"><h2 class="break">${esc(q.label)}</h2>${q.custom?'<button class="link" type="button" id="rename">修改标题</button>':''}</div><p class="muted break">${esc(q.prompt)}</p></div>
  ${q.followup?`<div class="warnbox break"><b>请补充</b>　${esc(q.followup)}</div>`:''}
@@ -91,15 +121,16 @@ function render(){
  <div><div class="between"><b>图片与文件</b><small id="file-count"></small></div>
  <label class="dropzone">${icon('cloud-upload',26)}<strong>点击多选或拖入文件</strong><span class="muted">支持批量添加，系统会自动分批上传</span>
  <input type="file" id="files" multiple accept=".pdf,.docx,.doc,.xls,.xlsx,.ppt,.pptx,.png,.jpg,.jpeg,.webp,.txt,.md,.csv"></label>
- <div id="attachments"></div></div>
+ <div id="missing"></div><div id="attachments"></div></div>
  <details ${d.testQuestion||d.expected?'open':''} class="optional"><summary>验收问题与期望回答（选填）</summary>
  <div class="stack space"><label>学员或代理可能怎么问？<textarea rows="2" name="testQuestion" maxlength="500" placeholder="例如，距离开课还有 36 小时，能预约吗？">${esc(d.testQuestion)}</textarea></label>
  <label>理想的回答要包含哪些要点？<textarea name="expected" rows="3" maxlength="3000" placeholder="例如，需提前 48 小时预约，建议向门店咨询下一场。">${esc(d.expected)}</textarea></label></div></details>
  <progress class="upload-meter" hidden max="100" id="upload-meter"></progress>
  <div class="muted" id="transfer" aria-live="polite">可切换栏目继续填写，完成后再统一提交。同一链接可多次补充。</div>
  <div class="end"><button type="button" id="next">下一栏目 ${icon('arrow-right',15)}</button><button class="primary big" type="submit">${icon('send',17)}${q.filled?'提交补充资料':'提交本栏目'}</button></div>
- </form></div></main>`
- const form=$('#submit')
+ `
+ if(matchMedia('(min-width:791px)').matches)form.prepend(slot)
+ else $('.public .fillbody').before(slot)
  if(!preview){
   $('#my-records').onclick=e=>run(e.currentTarget,openRecords)
   if($('#view-receipt'))$('#view-receipt').onclick=$('#my-records').onclick
@@ -123,6 +154,7 @@ function render(){
    }
  }
  function fileList(){
+   missingFiles(d,$('#missing'),()=>{fileList();save(true)})
    $('#file-count').textContent=d.files.length?d.files.length+' 个文件，共 '+bytes(d.files.reduce((n,f)=>n+f.size,0)):''
    $('#attachments').innerHTML=d.files.map((f,i)=>`<div class="fileline">${icon(f.type.startsWith('image/')?'image':'file')}<span class="flex break">${esc(f.name)} <small>${bytes(f.size)}</small></span><button type="button" data-remove="${i}" aria-label="移除附件" class="square ghost">${icon('x')}</button></div>`).join('')
    $$('[data-remove]').forEach(b=>b.onclick=()=>{const [removed]=d.files.splice(Number(b.dataset.remove),1);d.uploads.delete(removed);fileList();save(true)})
@@ -138,14 +170,17 @@ function render(){
  function addFiles(files){
   for(const f of files){
    if(!f.size||f.size>sizeLimit||!/\.(pdf|docx?|xlsx?|pptx?|png|jpe?g|webp|txt|md|csv)$/i.test(f.name)){toast(f.name+' 为空、格式不支持或超过 512 MB',true);continue}
-   if(!d.files.some(x=>x.name===f.name&&x.size===f.size&&x.lastModified===f.lastModified))d.files.push(f)
+   if(!d.files.some(x=>x.name===f.name&&x.size===f.size&&x.lastModified===f.lastModified)){d.files.push(f);reselected(d,[f])}
   }
   fileList();save(true)
  }
  if($('#files'))$('#files').onchange=e=>{addFiles(e.target.files);e.target.value=''}
  $('.dropzone').ondragover=e=>e.preventDefault()
  $('.dropzone').ondrop=e=>{e.preventDefault();if(!sending&&!task.textOnly)addFiles(e.dataTransfer.files)}
- function choose(id){active=id;lastReceipt=null;render();$('#submit').scrollIntoView({block:'start',behavior:'instant'})}
+ function choose(id){
+  active=id;lastReceipt=null;render()
+  if(matchMedia('(max-width:790px)').matches)form.scrollIntoView({block:'start',behavior:'instant'})
+ }
  $$('[data-cat]').forEach(b=>b.onclick=()=>choose(Number(b.dataset.cat)))
  const next=list[list.indexOf(q)+1]
  $('#next').hidden=!next
@@ -156,7 +191,7 @@ function render(){
     e.preventDefault();const label=$('#topic').value.trim()
     if(!label)return
     if(rename)q.label=label
-    else{active=--adding;custom.push({id:active,label,prompt:'填写您希望补充的内容，可以添加文字和附件。',custom:true})}
+    else{active=-1-crypto.getRandomValues(new Uint32Array(1))[0];custom.push({id:active,label,prompt:'填写您希望补充的内容，可以添加文字和附件。',custom:true})}
     dialog.close();choose(active);save(true)
   }
  }
@@ -168,6 +203,8 @@ function render(){
 async function send(rows,btn){
  if(sending)return
  if(!rows.length||rows.some(q=>!has(drafts.get(q.id))))return toast('请先填写资料或选择附件',true)
+ const incomplete=rows.find(q=>drafts.get(q.id).missing?.length)
+ if(incomplete)return toast('请先在“'+incomplete.label+'”重新选择附件或确认放弃',true)
  const weak=rows.find(q=>{const d=drafts.get(q.id);return !d.text.trim()&&!d.files.length&&!(d.testQuestion.trim()&&d.expected.trim())})
  if(weak)return toast('请补全“'+weak.label+'”的问答，或添加文字、附件',true)
  await run(btn,async()=>{
@@ -208,17 +245,19 @@ async function send(rows,btn){
         batch.forEach(f=>body.append('files',f))
       }
       progress('正在提交第 '+(d.slice+1)+' 批')
-      // 响应中断时保留原请求号。若服务端已收件，只确认原批次，继续发送后来补写的内容。
-      const current={files:batch,text:d.text,testQuestion:d.testQuestion,expected:d.expected,label:q.label}
-      d.attempt??=current;save(true)
-      const r=await request('intake',body)
-      receipt=r.id.slice(0,8).toUpperCase()
-      const accepted=r.repeat?d.attempt:current
-      d.files=d.files.filter(f=>!accepted.files.includes(f))
-      if(accepted.label===q.label&&accepted.text===d.text&&accepted.testQuestion===d.testQuestion&&accepted.expected===d.expected){
-       d.text='';d.testQuestion='';d.expected=''
+      // 仅在服务端确认本次正文和附件与已收版本一致后清除草稿。
+      await save(true)
+      let result
+      try{result=await request('intake',body)}
+      catch(error){
+       if(error.conflict){d.requestKey=key();d.uploads.clear();await save(true)}
+       throw error
       }
-      d.attempt=null;d.uploads.clear();d.slice++;d.requestKey=key();save(true)
+      receipt=result.id.slice(0,8).toUpperCase()
+      d.files.splice(0,batch.length)
+      d.text='';d.testQuestion='';d.expected=''
+      delete d.attempt
+      d.uploads.clear();d.slice++;d.requestKey=key();save(true)
      }while(has(d))
     }
     if(q.custom&&extra){extra.filled=true;extra.followup=''}
@@ -232,7 +271,7 @@ async function send(rows,btn){
    const completed=(ok?'已完成 '+ok+' 个栏目。':'')+(batches?'当前栏目已收到 '+batches+' 批。':'')
    lastReceipt={error:'提交中断。'+completed+'未完成的内容已保留在当前页面，请勿刷新，确认后重试。'+e.message}
   }finally{
-   sending=false;render();await save(true);window.scrollTo({top:0,behavior:'smooth'})
+   sending=false;render();await save(true);if(matchMedia('(max-width:790px)').matches)window.scrollTo({top:0,behavior:'smooth'})
   }
  })
 }

@@ -217,3 +217,27 @@ button[aria-pressed=true],button[aria-pressed=true]:enabled:hover{background:#ea
  #submit{padding:18px 16px;gap:16px}#submit .subject h2{font-size:18px}#submit .subject p{font-size:13px}.card,.public input{min-width:0}.step-num{font-size:11px}.fileline{padding:10px}
  .public button{min-height:44px}.compose{grid-template-columns:minmax(0,1fr) 30px}.compose>b{display:none}.public .card input,.public .card textarea{font-size:16px}
 }
+
+/* 桌面填写页保留目录和任务说明，正文与长目录各自滚动。 */
+@media(min-width:791px){
+ #app:has(.fillbody){height:100dvh;min-height:460px;display:flex;flex-direction:column}
+ .public:has(.fillbody){width:100%;display:flex;flex-direction:column;flex:1;min-height:0;margin-block:0;padding-bottom:22px}
+ .public:has(.fillbody) .cover{min-height:0;flex:none;max-height:32dvh}
+ .public:has(.fillbody) .cover-content{max-height:32dvh;overflow:auto}
+ .fillbody{min-height:0;flex:1;grid-template-rows:minmax(0,1fr)}
+ .fillbody #submit{height:100%;min-height:0;overflow-y:auto;align-content:start;grid-auto-rows:max-content;scrollbar-gutter:stable;overscroll-behavior:contain;overflow-anchor:none}
+ .fillbody .filllist{position:static;display:flex;flex-direction:column;max-height:100%;min-height:0}
+ .filllist>.between,.filllist>progress,.filllist>button{flex:none}
+ .filllist .choices{min-height:0;max-height:none;overflow-y:auto;overflow-anchor:none}
+ .filllist progress{width:100%}
+ .filllist .filter-row{margin-top:2px}
+ #receipt-slot .receipt{padding:10px 13px}
+}
+@media(min-width:791px) and (max-height:790px){
+ .public:has(.fillbody){gap:14px;padding-block:14px}
+ .public:has(.fillbody) .cover-content{padding-block:14px}
+ .filllist{padding:14px}
+ .filllist .filter-row{min-height:34px;padding-block:6px}
+ .filllist progress{margin-block:9px}
+ .filllist .new-topic,.filllist .full{margin-top:8px}
+}

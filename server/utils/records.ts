@@ -1,7 +1,8 @@
 import type { Project, Prisma } from '@prisma/client'
 import { getRequestHeader, type H3Event } from 'h3'
 import { z } from 'zod'
-import { db, sign, equal, requireThat, origin, tokenFor, throttle } from './collector.ts'
+import { createError } from 'h3'
+import { db, sign, equal, requireThat, origin, throttle } from './collector.ts'
 import { displayKind } from './kodo.ts'
 import type { AttachmentInput } from './upload.ts'
 
@@ -20,14 +21,15 @@ export function ownerOf(event:H3Event,p:Project){
  requireThat(/^[a-f0-9]{64}$/.test(key)&&!getRequestHeader(event,'x-view-key'),'请刷新填写页后重试',403)
  return sign('submitter:'+p.id+':'+key)
 }
-const viewerKey=(p:Project)=>sign('viewer:'+p.id+':'+p.revision+':'+p.viewerRev)
+const viewerKey=(p:Project)=>sign('viewer-v2:'+p.id+':'+p.revision+':'+p.viewerRev)
 export function viewerLink(p:Project){
- return p.viewerEnabled?origin+'/fill#'+tokenFor(p)+'~view.'+viewerKey(p):null
+ return p.viewerEnabled?origin+'/fill#'+p.id+'~view.'+viewerKey(p):null
 }
 export function recordScope(event:H3Event,p:Project){
  const viewer=getRequestHeader(event,'x-view-key')
  const project={id:p.id,revision:p.revision,closed:false,expires:{gt:new Date()}}
  if(viewer){
+  requireThat(!p.closed&&p.expires>new Date(),'本次采集已结束',410)
   requireThat(p.viewerEnabled&&equal(viewer,viewerKey(p)),'负责人查看链接已失效',403)
   return {question:{project:{...project,viewerEnabled:true,viewerRev:p.viewerRev}},...activeEntries}
  }
@@ -65,21 +67,42 @@ export function parseEntry(input:unknown){
  return {editId,revision,retained,data}
 }
 type Submission=ReturnType<typeof parseEntry>
-type Task=Project & {questions:{id:number,label:string}[]}
+type Task=Project & {questions:{id:number,label:string,followup:string}[]}
 
 async function openForChange(tx:Prisma.TransactionClient,p:Project){
  const locked=await tx.project.updateMany({where:{id:p.id,closed:false,revision:p.revision,expires:{gt:new Date()}},data:{updatedAt:new Date()}})
  requireThat(locked.count,'采集链接已失效',410)
 }
 
-export async function repeated(tx:Prisma.TransactionClient,s:Submission,ownerDigest:string){
+// 只接受与原版本相同的重试。历史快照保存编辑前的资料，故修改请求对应下一版。
+function fileList(files:Pick<AttachmentInput,'filename'|'size'|'digest'>[]){
+ return JSON.stringify(files.map(f=>JSON.stringify([f.filename,f.size,f.digest])).sort())
+}
+async function repeated(tx:Prisma.TransactionClient,s:Submission,ownerDigest:string,parts:AttachmentInput[]){
+ const {questionId,requestKey}=s.data
+ let id:string,version=1
  if(s.editId){
-  const v=await tx.entryVersion.findFirst({where:{entryId:s.editId,requestKey:s.data.requestKey,entry:{ownerDigest,questionId:s.data.questionId}},select:{entryId:true}})
-  return v?.entryId
+  const prev=await tx.entryVersion.findUnique({where:{entryId_requestKey:{entryId:s.editId,requestKey}},select:{version:true}})
+  if(!prev)return
+  id=s.editId
+  version=prev.version+1
+ }else{
+  const old=await tx.entry.findUnique({where:{questionId_requestKey:{questionId,requestKey}},select:{id:true}})
+  if(!old)return
+  id=old.id
  }
- const old=await tx.entry.findUnique({where:{questionId_requestKey:{questionId:s.data.questionId,requestKey:s.data.requestKey}},select:{id:true,ownerDigest:true}})
- requireThat(!old||old.ownerDigest===ownerDigest,'请重新打开表单再提交',409)
- return old?.id
+ const entry=await tx.entry.findFirst({where:{id,questionId,ownerDigest},include:{versions:{where:{version}},files:true}})
+ requireThat(entry,'该提交编号已使用，请重新打开表单',409)
+ const saved=entry.version===version?entry:entry.versions[0]
+ requireThat(saved,'无法核对已提交的版本，请查看提交记录',409)
+ const ids=entry.version===version?null:entry.versions[0].fileIds as string[]
+ const files=entry.files.filter(f=>ids?ids.includes(f.id):f.active)
+ const same=saved.text===s.data.text && saved.contributor===s.data.contributor &&
+  saved.testQuestion===s.data.testQuestion && (saved.expected??'')===s.data.expected &&
+  s.retained.every(fid=>files.some(f=>f.id===fid)) &&
+  fileList(files.filter(f=>!s.retained.includes(f.id)))===fileList(parts)
+ if(!same)throw createError({statusCode:409,message:'同一批次已有不同的资料。草稿已保留，请核对我的提交记录，确认后再提交。',data:{conflict:true}})
+ return id
 }
 
 const editable=['submitted','modified','supplement']
@@ -91,7 +114,7 @@ export async function saveEntry(p:Task,s:Submission,ownerDigest:string,parts:Att
  requireThat(parts.length+retained.length<=100,'同一条记录最多保留 100 个附件')
  return db.$transaction(async tx=>{
   await openForChange(tx,p)
-  const done=await repeated(tx,s,ownerDigest)
+  const done=await repeated(tx,s,ownerDigest,parts)
   if(done)return {id:done,repeat:true}
   let id:string
   if(editId){
@@ -114,7 +137,7 @@ export async function saveEntry(p:Task,s:Submission,ownerDigest:string,parts:Att
    const row=await tx.entry.create({data:{...data,ownerDigest,files:{create:parts}}})
    id=row.id
   }
-  await tx.question.update({where:{id:q.id},data:{followup:''}})
+  if(!editId)await tx.question.updateMany({where:{id:q.id,followup:q.followup},data:{followup:''}})
   await tx.log.create({data:{action:editId?'修改资料':'收到资料',subject:p.company+' / '+q.label.slice(0,24)}})
   return {id,repeat:false}
  })
@@ -137,8 +160,9 @@ export async function transitionEntry(id:string,input:unknown,customer?:{p:Proje
  return db.$transaction(async tx=>{
   if(customer)await openForChange(tx,customer.p)
   const scope=customer?{ownerDigest:customer.ownerDigest,question:{projectId:customer.p.id}}:{}
-  const row=await tx.entry.findFirst({where:{id,...scope},select:{question:{select:{projectId:true}},version:true}})
+  const row=await tx.entry.findFirst({where:{id,...scope},select:{question:{select:{projectId:true}},version:true,ownerDigest:true}})
   requireThat(row,'记录不存在或无权操作',404)
+  if(action==='supplement')requireThat(row.ownerDigest,'此记录没有个人归属，请在采集栏目中填写补充要求',409)
   const changed=await tx.entry.updateMany({where:{id,...scope,revision,status:{in:rule.source}},data:{
    revision:{increment:1},status:rule.to,note:action==='supplement'||action==='request'?note:''
   }})

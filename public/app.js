@@ -50,7 +50,7 @@ export async function api(route,data,token,signal,identity={}){
  if(route==='login'&&(!response.ok||result?.logged!==true))throw Error(loginFailure(response.status))
  if(!response.ok){
    if(response.status===401&&!token&&path!=='/login')location.replace('/login?to='+encodeURIComponent(path+location.search))
-   throw Error(result?.message||'请求失败，请稍后重试')
+   throw Object.assign(Error(result?.message||'请求失败，请稍后重试'),{conflict:response.status===409&&result?.conflict===true})
  }
  return result
 }
