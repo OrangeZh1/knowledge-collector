@@ -18,20 +18,22 @@ const examples=[
  [/限制|边界|禁止/,'活动仅限南城店。未经门店确认不承诺名额，不使用“保证见效”等绝对化表述。']
 ]
 const drafts=new Map(),custom=[]
-let active,task,client='',lastReceipt='',extraId,adding=0,sending=false
+let active,task,client='',lastReceipt,extra,adding=0,sending=false
 const sizeLimit=512*1024*1024
 const key=()=>crypto.randomUUID()
 const b64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0))
 const fresh=()=>({text:'',files:[],testQuestion:'',expected:'',requestKey:key(),uploads:new Map(),slice:0})
 const has=d=>!!d&&(d.text.trim()||d.files.length||d.testQuestion.trim()||d.expected.trim())
-const sections=()=>[...task.questions.filter(x=>!x.supplementary),...custom]
+const sections=()=>[...task.questions.filter(x=>!x.supplementary||x.showFollowup),...custom]
 const pending=()=>sections().filter(x=>has(drafts.get(x.id)))
 export async function mount(){
  app.innerHTML=loading
  if(path==='/review')await review()
  else{
   task=preview?example:await api('intake',undefined,token)
-  extraId=task.questions.find(x=>x.supplementary)?.id
+  extra=task.questions.find(x=>x.supplementary)
+  // 已提交的自定义原文不对外回显，单独展示管理员要求补交的栏目。
+  if(extra?.followup)extra.showFollowup=true
   active=(sections().find(q=>q.followup)||sections().find(q=>!q.filled)||sections()[0]).id
   window.addEventListener('beforeunload',e=>{if(!preview&&pending().length){e.preventDefault();e.returnValue=''}})
   render()
@@ -46,7 +48,8 @@ function render(){
  app.innerHTML=`<header class="outside-header"><div class="public-title">${brand}<small>${preview?'表单预览，提交不会保存':'客户资料填写'}</small></div></header><main class="public">
  <section class="cover"><div class="cover-content"><div class="line">${icon('building-2',16)}${esc(task.company)}</div>
  <h1>${esc(task.title)}</h1><p class="break">${esc(task.intro)}</p>${preview?'':`<p class="deadline">${icon('clock-3',15)} 截止 ${format(task.expires)}</p>`}</div><img src="/folder.png" alt=""></section>
- ${lastReceipt?`<div class="receipt" role="status">${icon('circle-check')}<span class="flex">${esc(lastReceipt)}</span></div>`:''}
+ ${lastReceipt?.error?`<div class="warnbox break" role="alert">${esc(lastReceipt.error)}</div>`:
+   lastReceipt?.success?`<div class="receipt" role="status">${icon('circle-check')}<span class="flex">${esc(lastReceipt.success)}</span></div>`:''}
  <div class="fillbody">
  <div class="card pad filllist"><div class="between"><h2>采集目录</h2><small>${done} / ${list.length} 已填</small></div><progress value="${done}" max="${list.length}"></progress><div class="choices">
  ${list.map((x,i)=>`<button data-cat="${x.id}" aria-pressed="${active===x.id}" class="filter-row"><span class="step-num">${String(i+1).padStart(2,'0')}</span><span class="flex">${esc(x.label)}</span><span data-ind="${x.id}">${x.followup?'<span class="tag warn">待补</span>':x.filled?icon('circle-check',17):active===x.id?icon('chevron-right',16):''}</span></button>`).join('')}
@@ -103,7 +106,7 @@ function render(){
  if($('#files'))$('#files').onchange=e=>{addFiles(e.target.files);e.target.value=''}
  $('.dropzone').ondragover=e=>e.preventDefault()
  $('.dropzone').ondrop=e=>{e.preventDefault();if(!sending&&!task.textOnly)addFiles(e.dataTransfer.files)}
- function choose(id){active=id;lastReceipt='';render();$('#submit').scrollIntoView({block:'start',behavior:'instant'})}
+ function choose(id){active=id;lastReceipt=null;render();$('#submit').scrollIntoView({block:'start',behavior:'instant'})}
  $$('[data-cat]').forEach(b=>b.onclick=()=>choose(Number(b.dataset.cat)))
  const next=list[list.indexOf(q)+1]
  $('#next').hidden=!next
@@ -145,10 +148,14 @@ async function send(rows,btn){
       }
       const batch=d.files.slice(0,n)
       const prefix=q.custom?'【自定义主题】'+q.label+'\n':''
-      const fields={questionId:String(q.custom?(extraId||task.questions[0].id):q.id),requestKey:d.requestKey,contributor:client,
-       text:prefix+(d.slice?'附件续传 · '+q.label+'（第 '+(d.slice+1)+' 批）':d.text),testQuestion:d.slice?'':d.testQuestion,expected:d.slice?'':d.expected}
+      const continuation=d.slice&&batch.length&&!d.text.trim()?'附件续传 · '+q.label+'（第 '+(d.slice+1)+' 批）':''
+      const fields={questionId:String(q.custom?(extra?.id||task.questions[0].id):q.id),requestKey:d.requestKey,contributor:client,
+       text:prefix+continuation+d.text,testQuestion:d.testQuestion,expected:d.expected}
       let body
-      const progress=note=>{$('#transfer').textContent=q.label+'　'+note;$('#all span').textContent='正在提交 '+(ok+1)+' / '+rows.length}
+      const progress=note=>{
+       $('#transfer').textContent=q.label+'　'+note
+       if(btn.id==='all')$('#all span').textContent='正在提交 '+(ok+1)+' / '+rows.length
+      }
       if(task.kodo){
         const receipts=[]
         for(const file of batch)receipts.push(await uploadCloud(file,fields,d,progress))
@@ -159,21 +166,29 @@ async function send(rows,btn){
         batch.forEach(f=>body.append('files',f))
       }
       progress('正在提交第 '+(d.slice+1)+' 批')
+      // 响应中断时保留原请求号。若服务端已收件，只确认原批次，继续发送后来补写的内容。
+      const current={files:batch,text:d.text,testQuestion:d.testQuestion,expected:d.expected,label:q.label}
+      d.attempt??=current
       const r=await api('intake',body,token)
       receipt=r.id.slice(0,8).toUpperCase()
-      d.files.splice(0,n);d.slice++;d.requestKey=key()
-      for(const f of batch)d.uploads.delete(f)
-      if(d.files.length){d.text='';d.testQuestion='';d.expected=''}
-     }while(d.files.length)
+      const accepted=r.repeat?d.attempt:current
+      d.files=d.files.filter(f=>!accepted.files.includes(f))
+      if(accepted.label===q.label&&accepted.text===d.text&&accepted.testQuestion===d.testQuestion&&accepted.expected===d.expected){
+       d.text='';d.testQuestion='';d.expected=''
+      }
+      d.attempt=null;d.uploads.clear();d.slice++;d.requestKey=key()
+     }while(has(d))
     }
+    if(q.custom&&extra){extra.filled=true;extra.followup=''}
     q.filled=true;q.followup='';drafts.delete(q.id);ok++
    }
-   lastReceipt=preview?'预览完成，共 '+ok+' 个栏目，未上传或保存。':'已收到 '+ok+' 个栏目的资料。最近回执 '+receipt+'，可继续补充。'
+   lastReceipt={success:preview?'预览完成，共 '+ok+' 个栏目，未上传或保存。':'已收到 '+ok+' 个栏目的资料。最近回执 '+receipt+'，可继续补充。'}
    active=(sections().find(q=>q.followup)||sections().find(x=>!x.filled)||sections().find(x=>x.id===previous)||sections()[0]).id
   }catch(e){
    active=rows[ok]?.id??previous
-   lastReceipt='已完成 '+ok+' 个栏目，未完成的资料仍在当前页面。'+e.message
-   toast('提交中断，请重试未完成的部分',true)
+   const batches=drafts.get(active)?.slice||0
+   const completed=(ok?'已完成 '+ok+' 个栏目。':'')+(batches?'当前栏目已收到 '+batches+' 批。':'')
+   lastReceipt={error:'提交中断。'+completed+'未完成的内容已保留在当前页面，请勿刷新，确认后重试。'+e.message}
   }finally{
    sending=false;render();window.scrollTo({top:0,behavior:'smooth'})
   }
