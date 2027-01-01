@@ -53,7 +53,7 @@ export async function receive(event:H3Event){
  const length=Number(request.headers['content-length'])
  requireThat(length>0&&length<=maxFile+524288,'单个附件不能超过 512 MB',413)
  requireThat(request.headers['content-type']?.includes('multipart/form-data'),'请使用采集表提交资料')
- const parser=busboy({headers:request.headers,defParamCharset:'utf8',limits:{fileSize:maxFile+1,files:6,fields:6,fieldSize:150000,parts:13}})
+ const parser=busboy({headers:request.headers,defParamCharset:'utf8',limits:{fileSize:maxFile+1,files:6,fields:9,fieldSize:150000,parts:16}})
  const cleanup=async()=>{for(const f of parts)await unlink(privatePath(f.id)).catch(()=>{})}
  parser.on('field',(key,value,info)=>{if(info.valueTruncated)problem='内容过长，请分批提交';fields[key]=value})
  for(const ev of ['filesLimit','fieldsLimit','partsLimit'])parser.on(ev,()=>{problem='一次最多提交 6 个附件'})

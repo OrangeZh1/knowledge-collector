@@ -1,4 +1,5 @@
 import {app,$,$$,path,params,esc,api,icon,format,toast,run,modal,dialog,blank,loading,bytes,navigate} from './app.js'
+import {badge,actionBar,bindActions,showLink} from './records.js'
 const templates=[
  ['企业介绍','企业名称、业务范围、品牌特点、服务地区和联系方式。'],
  ['产品与服务','请介绍产品名称、规格、服务流程及价格规则，支持上传说明书或宣传图片。'],
@@ -87,14 +88,19 @@ function create(){
  }
 }
 function entry(row,project=false){
- return `<article class="record">
-  <div class="between"><div class="line"><span class="tile">${icon(row.files.length?'paperclip':'file-text')}</span><div><h3>${esc(row.question.label)}</h3><small>${esc(row.contributor||'未署名')}　${format(row.createdAt)}</small></div></div>
+ return `<article class="record" data-status="${row.status}">
+  <div class="between"><div class="line"><span class="tile">${icon(row.files.length?'paperclip':'file-text')}</span><div><div class="line"><h3>${esc(row.question.label)}</h3>${badge(row)}<small>第 ${row.version} 版</small></div><small>${esc(row.contributor||'未署名')}　${format(row.createdAt)}</small></div></div>
   ${project?`<a href="/task?id=${row.question.project.id}">${esc(row.question.project.company)} ${icon('arrow-up-right',14)}</a>`:''}</div>
+  ${row.note?'<div class="warnbox break">'+(row.status==='requested'?'修改申请':'补充要求')+'　'+esc(row.note)+'</div>':''}
   ${row.text?`<div class="break textblock">${esc(row.text)}</div>`:''}
   ${row.testQuestion||row.expected?`<div class="callout"><div class="break"><b>验收问题　</b>${esc(row.testQuestion||'未填写')}</div><div class="break"><b>期望要点　</b>${esc(row.expected||'未填写')}</div></div>`:''}
   ${row.files.map(f=>`<div class="fileline">${f.kind==='image'?`<a href="/api/files/${f.id}/preview" target="_blank" rel="noopener"><img src="/api/files/${f.id}/preview" alt="预览" loading="lazy"></a>`:icon('file',19)}<div class="flex"><div class="break">${esc(f.filename)}</div><small>${bytes(f.size)}</small></div><a href="/api/files/${f.id}" download class="btn">${icon('download',16)}下载</a></div>`).join('')}
-  ${!project&&row.testQuestion?`<div class="end"><button data-prepare="${row.id}" class="link">录入验收样例 ${icon('arrow-right',15)}</button></div>`:''}
+  ${!project&&row.status!=='withdrawn'&&row.testQuestion?`<div class="end"><button data-prepare="${row.id}" class="link">录入验收样例 ${icon('arrow-right',15)}</button></div>`:''}
+  ${actionBar(row,true)}
  </article>`
+}
+function manageRecords(host,rows,refresh){
+ bindActions(host,rows,{admin:true,request:api,refresh,fetchFile:(_id,file,inline)=>fetch('/api/files/'+file+(inline?'/preview':''))})
 }
 async function inbox(){
  const ticket=++generation
@@ -109,6 +115,7 @@ async function inbox(){
  </form>
  ${result.rows.map(r=>entry(r,true)).join('')||blank('inbox','没有符合条件的资料')}
  <div class="end space"><button data-pg="-1" ${filter.page<=1?'disabled':''}>上一页</button><span>${filter.page} / ${Math.max(1,Math.ceil(result.count/12))}</span><button data-pg="1" ${filter.page*12>=result.count?'disabled':''}>下一页</button></div></section>`
+ manageRecords(page,result.rows,inbox)
  $('#filter').onsubmit=e=>{e.preventDefault();filter={...Object.fromEntries(new FormData(e.currentTarget)),page:1};run($('#filter button[type=submit]'),inbox)}
  $('#clear').onclick=e=>{filter={q:'',project:'',page:1};run(e.currentTarget,inbox)}
  $$('[data-pg]').forEach(b=>b.onclick=()=>{filter.page+=Number(b.dataset.pg);run(b,inbox)})
@@ -119,7 +126,7 @@ function share(review=false){
  const here=new URL(link)
  const local=['localhost','127.0.0.1'].includes(here.hostname)
  modal(review?'效果验收链接':'客户填写链接',`<div class="stack">
- <div class="callout">${review?'只向指定验收人分享。对方可查看已发布的问答并反馈。':'仅提交资料和查看栏目进度，不能读取已交原件。'}</div>
+ <div class="callout">${review?'只向指定验收人分享。对方可查看已发布的问答并反馈。':'普通填写链接只展示栏目进度。每位填写人可用自己的凭证管理本人的提交。'}</div>
  ${local?'<p class="warnbox">本机开发链接仅限这台电脑使用。部署后请使用正式域名的链接。</p>':`<img class="qr" alt="访问二维码" src="/api/${url}/qr?kind=${kind}">`}
  <label>${esc(task.company)}<input id="address" readonly value="${esc(link)}"></label>
  <small>到期时间　${format(review?task.reviewExpires:task.expires)}</small>
@@ -168,18 +175,41 @@ async function detail(){
  if(ticket!==generation)return
  task=data
  const open=task.state==='open'
+ const withdrawn=task.rows.filter(r=>r.status==='withdrawn').length
  const activeTab=current==='results'
  page.innerHTML=heading(task.company,back+`<a class="btn" href="/api/${url}/archive" download>${icon('download',17)}导出 ZIP</a>`+(open?`<button id="share" class="primary">${icon('link',16)}填写链接</button>`:''))
  +`<section class="card pad"><div class="between"><div><div class="line"><h2>${esc(task.title)}</h2><span class="tag ${open?'good':''}">${open?'采集中':task.closed?'已关闭':'已到期'}</span></div>
  <p class="muted">已填 ${task.done} / ${task.total} 个栏目　收到 ${task.entries} 份资料　${format(task.expires)} 到期</p></div>
- <div class="line">${open?'<button id="renew">延期 30 天</button><button id="rotate">重置链接</button><button id="close" class="danger">关闭采集</button>':'<button id="reopen">重新开放</button>'}</div></div></section>
+ <div class="line">${open?'<button id="viewer">'+(task.viewerLink?'查看授权':'授权负责人')+'</button><button id="renew">延期 30 天</button><button id="rotate">重置链接</button><button id="close" class="danger">关闭采集</button>':'<button id="reopen">重新开放</button>'}</div></div></section>
  <div class="navtabs"><button aria-pressed="${!activeTab}" data-tab="input">采集明细</button><button aria-pressed="${activeTab}" data-tab="results">效果验收</button></div>
  ${activeTab?results():`<div class="detail-layout"><div class="card pad"><h2>采集进度</h2><progress value="${task.done}" max="${task.total}"></progress>
- <button class="filter-row" data-filter="0" aria-pressed="true">全部资料 <small>${task.rows.length}</small></button>
- ${task.questions.map(q=>`<button class="filter-row" data-filter="${q.id}" aria-pressed="false"><span class="cut">${esc(q.label)}</span><span class="tag ${q.followup?'warn':q._count.entries?'good':''}">${q.followup?'待补':q._count.entries+' 份'}</span></button>`).join('')}</div>
+ <button class="filter-row" data-filter="0" aria-pressed="true">全部记录 <small>${task.rows.length}</small></button>
+  ${withdrawn?'<button class="filter-row" data-filter="-1">已撤回 <small>'+withdrawn+'</small></button>':''}
+  ${task.questions.map(q=>`<button class="filter-row" data-filter="${q.id}" aria-pressed="false"><span class="cut">${esc(q.label)}</span><span class="tag ${q.followup?'warn':q._count.entries?'good':''}">${q.followup?'待补':q._count.entries+' 份'}</span></button>`).join('')}</div>
  <div class="card pad" id="entries"></div></div>`}`
  function bind(selector,fn){const el=$(selector);if(el)el.onclick=fn}
  bind('#share',()=>share())
+ bind('#viewer',()=>{
+  const viewer=task.viewerLink
+  modal('负责人查看权限','<div class="stack"><p>该链接可查看本任务全部有效资料及附件，仅供指定负责人使用，不可修改。关闭或重置授权后旧链接失效。</p>'+
+   (viewer?'<input id="viewer-link" aria-label="负责人链接" readonly value="'+esc(viewer)+'">':'')+
+   '<div class="end">'+(viewer?'<button class="danger" id="viewer-close">关闭授权</button><button id="viewer-copy">复制链接</button>':'')+
+   '<button class="primary" id="viewer-issue">'+(viewer?'重置授权链接':'确认授权并生成链接')+'</button></div></div>')
+  const change=(issue,btn)=>run(btn,async()=>{
+   const rev=task.viewerRev
+   const currentUrl=url
+   await api(currentUrl+'/viewer',{issue,viewerRev:rev})
+   if(url!==currentUrl||!btn.isConnected)return
+   dialog.close();await detail()
+   if(issue&&task.viewerLink)showLink('负责人查看链接',task.viewerLink,'持有人可查看本任务全部有效资料及附件，请只交给指定负责人。')
+   else toast('负责人授权已关闭')
+  })
+  bind('#viewer-issue',e=>change(true,e.currentTarget))
+  bind('#viewer-close',e=>change(false,e.currentTarget))
+  bind('#viewer-copy',e=>run(e.currentTarget,async()=>{
+   try{await navigator.clipboard.writeText(viewer);toast('已复制链接')}catch{$('#viewer-link').select();toast('已选中，请手动复制')}
+  }))
+ })
  bind('#renew',()=>confirmOp('延期 30 天','从原到期时间增加 30 天，原链接继续有效。','extend',{days:30}))
  bind('#close',()=>confirmOp('关闭采集','原填写链接将停止接收资料，已收原件保留。验收链接单独管理。','close',{}))
  bind('#rotate',()=>confirmOp('重置填写链接','旧填写链接立即失效。请将新链接交给需要填写的客户。','rotate',{}))
@@ -192,11 +222,12 @@ async function detail(){
  $$('[data-tab]').forEach(b=>b.onclick=()=>{current=b.dataset.tab;history.replaceState({},'',path+'?id='+task.id+'&tab='+current);run(b,detail)})
  function list(id){
   const q=task.questions.find(item=>item.id===id)
-  const rows=task.rows.filter(r=>!id||r.question.id===id)
+  const rows=task.rows.filter(r=>id===-1?r.status==='withdrawn':!id||r.question.id===id)
   $$('[data-filter]').forEach(b=>b.setAttribute('aria-pressed',String(Number(b.dataset.filter)===id)))
-  $('#entries').innerHTML=`<div class="between"><h2>${esc(q?.label||'全部资料')}</h2>${q?'<button class="link" id="follow">填写补充要求</button>':''}</div>
+  $('#entries').innerHTML=`<div class="between"><h2>${esc(id===-1?'已撤回':q?.label||'全部记录')}</h2>${q?'<button class="link" id="follow">填写补充要求</button>':''}</div>
   ${q?`<p class="muted break">${esc(q.prompt)}</p>`:''}${q?.followup?`<div class="warnbox space break">待补充　${esc(q.followup)}</div>`:''}
   ${rows.map(r=>entry(r)).join('')||blank('file-clock','暂未收到资料')}`
+  manageRecords($('#entries'),rows,async()=>{await detail();if(!activeTab&&$('#entries'))list(id===-1&&!task.rows.some(r=>r.status==='withdrawn')?0:id)})
   bind('#follow',()=>{
    modal('补充要求',`<div class="stack"><label>客户下次打开填写页时可见<textarea id="supp" rows="4" maxlength="300" placeholder="留空可取消待补标记">${esc(q.followup)}</textarea></label><div class="end"><button id="save-note" class="primary">保存</button></div></div>`)
    $('#save-note').onclick=e=>run(e.currentTarget,async()=>{await api(url+'/followup',{questionId:q.id,note:$('#supp').value});dialog.close();await detail();list(id);toast('已保存')})

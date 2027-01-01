@@ -14,6 +14,8 @@ model Project {
   revision  Int @default(1)
   reviewRev Int @default(1)
   reviewExpires DateTime?
+  viewerRev Int @default(0)
+  viewerEnabled Boolean @default(false)
   samples Sample[]
   closed    Boolean @default(false)
   expires   DateTime
@@ -39,13 +41,37 @@ model Entry {
   question   Question @relation(fields:[questionId],references:[id])
   contributor String @db.VarChar(80)
   requestKey String @db.VarChar(80)
+  ownerDigest String? @db.Char(64)
+  version Int @default(1)
+  revision Int @default(1)
+  status String @default("submitted") @db.VarChar(16)
+  note String @default("") @db.VarChar(300)
+  updatedAt DateTime @default(now()) @updatedAt
+  versions EntryVersion[]
   text       String @db.MediumText
   testQuestion String @default("") @db.VarChar(500)
   expected String? @db.Text
   createdAt  DateTime @default(now())
   files      Attachment[]
   @@unique([questionId,requestKey])
+  @@index([ownerDigest,updatedAt])
   @@index([createdAt])
+}
+model EntryVersion {
+  entryId String @db.Char(36)
+  entry Entry @relation(fields:[entryId],references:[id])
+  version Int
+  requestKey String @db.VarChar(80)
+  contributor String @db.VarChar(80)
+  text String @db.MediumText
+  testQuestion String @db.VarChar(500)
+  expected String? @db.Text
+  fileIds Json
+  status String @db.VarChar(16)
+  note String @db.VarChar(300)
+  savedAt DateTime
+  @@id([entryId,version])
+  @@unique([entryId,requestKey])
 }
 model Attachment {
   id        String @id @default(uuid()) @db.Char(36)
@@ -55,6 +81,7 @@ model Attachment {
   size      Int
   digest    String @db.Char(64)
   kind      String @db.VarChar(20)
+  active    Boolean @default(true)
   @@index([entryId])
 }
 model Login {

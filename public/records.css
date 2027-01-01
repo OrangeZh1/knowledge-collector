@@ -1,0 +1,35 @@
+#my-records,#fill-back{border-color:#d6ddfa;color:var(--indigo);font-weight:550;background:#f5f7ff}
+#my-records:hover,#fill-back:hover{background:var(--soft)}
+.draft-line{margin-block:-10px -13px;min-height:24px;gap:4px}
+.draft-line:has(#draft-status:empty):not(:has(button)){display:none}
+#draft-status{font-size:13px;flex:1}
+#discard{color:var(--muted);font-size:13px;min-height:30px;padding:0}
+.my-record{display:grid;gap:12px}
+.my-record .record-text,.version-list .record-text{line-height:1.8;margin-block:4px;max-height:45vh;overflow:auto}
+.my-record .fileline,.version-list .fileline{margin-top:0}
+.record-actions{padding-top:10px;border-top:1px solid #edf0f6;gap:8px}
+.record-actions button{min-height:33px;padding:6px 11px;font-size:13px}
+.record .record-actions{margin-top:14px;justify-content:flex-start}
+.record .warnbox{margin-block:12px}
+.record[data-status=withdrawn]{color:var(--muted)}
+.version-list .delta{font-size:13px;color:var(--indigo);padding:8px 0;line-height:1.65}
+.version-list summary{cursor:pointer;line-height:2.2}
+.version-list .callout{margin:12px 0}
+#edit-record .fileline{margin-block:4px;padding-block:5px}
+#edit-files:empty,#edit-progress:empty,#edit-record #draft-status:empty{display:none}
+#edit-progress{font-size:13px;color:var(--indigo)}
+.kc-preview{width:min(920px,95vw)}
+.kc-preview img{display:block;max-width:100%;max-height:73dvh;object-fit:contain;margin:auto}
+.kc-preview iframe{display:block;width:100%;border:0;height:70dvh}
+.kc-preview pre{overflow:auto;max-height:72dvh;padding:20px;white-space:pre-wrap;overflow-wrap:anywhere}
+@media(max-width:640px){
+ .public-title:has(#my-records),.public-title:has(#fill-back){gap:6px;padding-inline:12px}
+ #my-records,#fill-back{font-size:13px;padding:7px 10px;gap:5px}
+ .narrow h1{font-size:21px}
+ .my-record .fileline,.version-list .fileline{gap:5px;font-size:13px}
+ .my-record .fileline button,.version-list .fileline button{padding-inline:3px;font-size:13px}
+ .record-actions{gap:6px}
+ .record-actions button{padding:7px 9px}
+ .draft-line{margin:0 0 -6px}
+ #edit-record{gap:13px}
+}

@@ -1,5 +1,14 @@
 import {app,$,$$,esc,api,icon,format,toast,run,brand,path,blank,loading,bytes,modal,dialog} from './app.js'
-const token=location.hash.slice(1)
+import {workspace} from './drafts.js'
+import {editRecord,renderRecords} from './records.js'
+const [token,access='']=location.hash.slice(1).split('~')
+const viewer=access.startsWith('view.')
+const edits=new Map()
+let device,refreshId=0
+const headers=()=>viewer?{'X-View-Key':access.slice(5)}:device?.headers||{}
+const request=(path,body)=>api(path,body,token,undefined,headers())
+const save=(instant=false)=>device?.save(instant)
+window.addEventListener('hashchange',()=>location.reload())
 const preview=!token&&new URLSearchParams(location.search).get('preview')==='1'
 const example={company:'大健康企业',title:'企业知识采集表',intro:'按栏目填写，可一次提交多项，也可分多次补充。',questions:[
  ['企业介绍','请介绍企业的主营业务、品牌定位、服务地区和主要客户。'],
@@ -35,7 +44,23 @@ export async function mount(){
   // 已提交的自定义原文不对外回显，单独展示管理员要求补交的栏目。
   if(extra?.followup)extra.showFollowup=true
   active=(sections().find(q=>q.followup)||sections().find(q=>!q.filled)||sections()[0]).id
-  window.addEventListener('beforeunload',e=>{if(!preview&&pending().length){e.preventDefault();e.returnValue=''}})
+  if(viewer)return openRecords()
+  if(!preview){
+   device=await workspace(token,access.startsWith('mine.')?access.slice(5):'',task.title)
+   const state=device.saved
+   if(state){
+    client=state.client||''
+    custom.push(...state.custom);adding=Math.min(0,...custom.map(q=>q.id))
+    for(const [id,d] of state.drafts){
+     if(sections().some(q=>q.id===id))drafts.set(id,{...fresh(),...d})
+    }
+    for(const [id,d] of state.edits)edits.set(id,{files:[],uploads:new Map(),...d})
+    if(sections().some(q=>q.id===state.active)&&!sections().some(q=>q.followup))active=state.active
+   }
+   device.watch(()=>pending().length||edits.size||custom.some(q=>!q.filled)||client?
+    {active,client,custom,drafts:[...drafts],edits:[...edits]}:null)
+   if(device.isPersonal)return openRecords()
+  }
   render()
  }
 }
@@ -45,7 +70,7 @@ function render(){
  const d=drafts.get(active)
  const done=list.filter(x=>x.filled&&!x.followup).length
  const sample=examples.find(([re])=>re.test(q.label))?.[1]||'例如，南城店周末提供一对一讲解，每场 45 分钟，需提前 48 小时预约。请按实际情况写清时间、对象与限制。'
- app.innerHTML=`<header class="outside-header"><div class="public-title">${brand}<small>${preview?'表单预览，提交不会保存':'客户资料填写'}</small></div></header><main class="public">
+ app.innerHTML=`<header class="outside-header"><div class="public-title">${brand}${preview?'<small>表单预览，提交不会保存</small>':'<button id="my-records">'+icon('history',16)+'我的提交记录</button>'}</div></header><main class="public">
  <section class="cover"><div class="cover-content"><div class="line">${icon('building-2',16)}${esc(task.company)}</div>
  <h1>${esc(task.title)}</h1><p class="break">${esc(task.intro)}</p>${preview?'':`<p class="deadline">${icon('clock-3',15)} 截止 ${format(task.expires)}</p>`}</div><img src="/folder.png" alt=""></section>
  ${lastReceipt?.error?`<div class="warnbox break" role="alert">${esc(lastReceipt.error)}</div>`:
@@ -57,6 +82,7 @@ function render(){
  <button id="all" class="primary full">${icon('send',16)}<span>提交全部已填内容</span></button>
  </div>
  <form id="submit" class="card pad stack">
+ <div class="between draft-line"><small id="draft-status" aria-live="polite">${esc(device?.notice())}</small>${preview?'':'<button type="button" class="link" id="discard">清空本栏草稿</button>'}</div>
  <div class="subject"><div class="between"><h2 class="break">${esc(q.label)}</h2>${q.custom?'<button class="link" type="button" id="rename">修改标题</button>':''}</div><p class="muted break">${esc(q.prompt)}</p></div>
  ${q.followup?`<div class="warnbox break"><b>请补充</b>　${esc(q.followup)}</div>`:''}
  <details class="example" open><summary>填写示例</summary><p>${esc(sample)}</p></details>
@@ -73,6 +99,17 @@ function render(){
  <div class="end"><button type="button" id="next">下一栏目 ${icon('arrow-right',15)}</button><button class="primary big" type="submit">${icon('send',17)}${q.filled?'提交补充资料':'提交本栏目'}</button></div>
  </form></div></main>`
  const form=$('#submit')
+ if(!preview){
+  $('#my-records').onclick=e=>run(e.currentTarget,openRecords)
+  $('#discard').onclick=()=>{
+   modal('清空本栏草稿','<p>只清除本机当前栏目的草稿，不影响已提交资料。</p><div class="end space"><button class="danger" id="discard-confirm">确认清空</button></div>')
+   $('#discard-confirm').onclick=()=>{
+    drafts.delete(active)
+    if(q.custom&&!q.filled){custom.splice(custom.indexOf(q),1);active=sections()[0].id}
+    dialog.close();render();save(true)
+   }
+  }
+ }
  if(task.textOnly){
   $('.dropzone').innerHTML='<span>云存储尚未启用，暂可提交文字资料。</span>'
  }
@@ -86,7 +123,7 @@ function render(){
  function fileList(){
    $('#file-count').textContent=d.files.length?d.files.length+' 个文件，共 '+bytes(d.files.reduce((n,f)=>n+f.size,0)):''
    $('#attachments').innerHTML=d.files.map((f,i)=>`<div class="fileline">${icon(f.type.startsWith('image/')?'image':'file')}<span class="flex break">${esc(f.name)} <small>${bytes(f.size)}</small></span><button type="button" data-remove="${i}" aria-label="移除附件" class="square ghost">${icon('x')}</button></div>`).join('')
-   $$('[data-remove]').forEach(b=>b.onclick=()=>{const [removed]=d.files.splice(Number(b.dataset.remove),1);d.uploads.delete(removed);fileList()})
+   $$('[data-remove]').forEach(b=>b.onclick=()=>{const [removed]=d.files.splice(Number(b.dataset.remove),1);d.uploads.delete(removed);fileList();save(true)})
    indicator()
  }
  fileList()
@@ -94,14 +131,14 @@ function render(){
    const name=e.target.name
    if(name==='contributor')client=e.target.value
    else if(['text','expected','testQuestion'].includes(name))d[name]=e.target.value
-   indicator()
+   indicator();save()
  }
  function addFiles(files){
   for(const f of files){
    if(!f.size||f.size>sizeLimit||!/\.(pdf|docx?|xlsx?|pptx?|png|jpe?g|webp|txt|md|csv)$/i.test(f.name)){toast(f.name+' 为空、格式不支持或超过 512 MB',true);continue}
    if(!d.files.some(x=>x.name===f.name&&x.size===f.size&&x.lastModified===f.lastModified))d.files.push(f)
   }
-  fileList()
+  fileList();save(true)
  }
  if($('#files'))$('#files').onchange=e=>{addFiles(e.target.files);e.target.value=''}
  $('.dropzone').ondragover=e=>e.preventDefault()
@@ -118,7 +155,7 @@ function render(){
     if(!label)return
     if(rename)q.label=label
     else{active=--adding;custom.push({id:active,label,prompt:'填写您希望补充的内容，可以添加文字和附件。',custom:true})}
-    dialog.close();choose(active)
+    dialog.close();choose(active);save(true)
   }
  }
  $('#new-topic').onclick=()=>customForm(false)
@@ -133,7 +170,7 @@ async function send(rows,btn){
  if(weak)return toast('请补全“'+weak.label+'”的问答，或添加文字、附件',true)
  await run(btn,async()=>{
   sending=true
-  const previous=active,controls=$$('#submit input,#submit textarea,#submit button,[data-cat],#all,#new-topic')
+  const previous=active,controls=$$('#my-records,#submit input,#submit textarea,#submit button,[data-cat],#all,#new-topic')
   controls.forEach(el=>el.disabled=true)
   let ok=0,receipt=''
   try{
@@ -168,15 +205,15 @@ async function send(rows,btn){
       progress('正在提交第 '+(d.slice+1)+' 批')
       // 响应中断时保留原请求号。若服务端已收件，只确认原批次，继续发送后来补写的内容。
       const current={files:batch,text:d.text,testQuestion:d.testQuestion,expected:d.expected,label:q.label}
-      d.attempt??=current
-      const r=await api('intake',body,token)
+      d.attempt??=current;save(true)
+      const r=await request('intake',body)
       receipt=r.id.slice(0,8).toUpperCase()
       const accepted=r.repeat?d.attempt:current
       d.files=d.files.filter(f=>!accepted.files.includes(f))
       if(accepted.label===q.label&&accepted.text===d.text&&accepted.testQuestion===d.testQuestion&&accepted.expected===d.expected){
        d.text='';d.testQuestion='';d.expected=''
       }
-      d.attempt=null;d.uploads.clear();d.slice++;d.requestKey=key()
+      d.attempt=null;d.uploads.clear();d.slice++;d.requestKey=key();save(true)
      }while(has(d))
     }
     if(q.custom&&extra){extra.filled=true;extra.followup=''}
@@ -190,14 +227,14 @@ async function send(rows,btn){
    const completed=(ok?'已完成 '+ok+' 个栏目。':'')+(batches?'当前栏目已收到 '+batches+' 批。':'')
    lastReceipt={error:'提交中断。'+completed+'未完成的内容已保留在当前页面，请勿刷新，确认后重试。'+e.message}
   }finally{
-   sending=false;render();window.scrollTo({top:0,behavior:'smooth'})
+   sending=false;render();await save(true);window.scrollTo({top:0,behavior:'smooth'})
   }
  })
 }
 async function uploadCloud(file,fields,d,progress){
  let state=d.uploads.get(file)
  if(!state||state.requestKey!==fields.requestKey||state.until<Date.now()+10000){
-  const ticket=await api('upload-ticket',{name:file.name,size:file.size,questionId:Number(fields.questionId),requestKey:fields.requestKey},token)
+  const ticket=await request('upload-ticket',{name:file.name,size:file.size,questionId:Number(fields.questionId),requestKey:fields.requestKey})
   state={ticket,requestKey:fields.requestKey,index:0,until:Math.min(ticket.expiry,Date.now()+(ticket.parts?3500000:850000))}
   d.uploads.set(file,state)
  }
@@ -213,7 +250,7 @@ async function uploadCloud(file,fields,d,progress){
   data.append('token',part.token);data.append('key',part.key);data.append('file',new Blob([ciphertext],{type:'application/octet-stream'}),'upload.bin')
   const response=await fetch(ticket.endpoint,{method:'POST',body:data,credentials:'omit',redirect:'error'})
   if(!response.ok&&response.status!==614)throw Error('云端上传中断，请检查网络后重试')
-  state.index++
+  state.index++;save(true)
  }
  return ticket.receipt
 }
@@ -244,4 +281,42 @@ async function review(){
    }finally{other.disabled=false}
   })
  })
+}
+
+async function openRecords(){
+ const ticket=++refreshId
+ const rows=await request('records')
+ if(ticket!==refreshId||sending)return
+ const back=async()=>{
+  const id=++refreshId
+  const next=await request('intake')
+  if(id!==refreshId)return
+  task=next;extra=next.questions.find(x=>x.supplementary)
+  if(extra&&(extra.followup||has(drafts.get(extra.id))))extra.showFollowup=true
+  if(!sections().some(q=>q.id===active))active=sections()[0].id
+  lastReceipt=null;render();window.scrollTo(0,0)
+ }
+ const fetchFile=(id,file,inline)=>fetch('/api/records/'+id+'/'+file+(inline?'?preview=1':''),{
+  headers:{'X-Form-Key':token,'X-Collector':'1',...headers()},redirect:'error'
+ })
+ renderRecords({task,rows,viewer,device,request,fetchFile,refresh:openRecords,back,
+  edit:row=>editRecord(row,{edits,save,commit:commitEdit,refresh:openRecords,textOnly:task.textOnly})})
+ window.scrollTo(0,0)
+}
+async function commitEdit(row,d,progress){
+ const fields={questionId:String(row.question.id),requestKey:d.requestKey,contributor:d.contributor,text:d.text,
+  testQuestion:d.testQuestion,expected:d.expected,editId:row.id,revision:String(d.revision),keep:JSON.stringify(d.kept)}
+ let body
+ if(task.kodo){
+  const receipts=[]
+  for(const f of d.files)receipts.push(await uploadCloud(f,fields,d,progress))
+  body={...fields,receipts}
+ }else{
+  body=new FormData()
+  Object.entries(fields).forEach(([k,v])=>body.set(k,v))
+  d.files.forEach(f=>body.append('files',f))
+ }
+ progress('正在保存修改')
+ d.attempted=true;edits.set(row.id,d);await save(true)
+ await request('intake',body)
 }

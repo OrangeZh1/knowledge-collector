@@ -90,8 +90,9 @@ async function start(t) {
     })
   })
 
+  const writer=randomBytes(32).toString("hex")
   let session
-  async function send(path, { status = 200, admin = false, token, data, raw = false } = {}) {
+  async function send(path, { status = 200, admin = false, token, data, raw = false, owner=writer, viewer } = {}) {
     const post = data !== undefined
     const form = data instanceof FormData
     const headers = { origin, 'x-collector': '1' }
@@ -100,6 +101,8 @@ async function start(t) {
       headers.cookie = session
     }
     if (token) headers['x-form-key'] = token
+    if (token && owner && !viewer) headers['x-submitter-key'] = owner
+    if (viewer) headers['x-view-key'] = viewer
     if (post && !form) headers['content-type'] = 'application/json'
     const res = await fetch(address + '/api/' + path, {
       method: post ? 'POST' : 'GET', headers, redirect: 'error', signal: AbortSignal.timeout(15000),
@@ -295,6 +298,91 @@ test('独立采集系统从填写到归档及验收', { timeout: 90000 }, async 
     assert.deepEqual(zip.get(item.path), original)
   }
   assert.equal(JSON.parse(zip.get('验收反馈.json').toString())[0].result, 'accepted')
+  // 两名同名填写人、跨项目及负责人访问边界。仅使用本测试产生的任务。
+  const c = await project('个人管理')
+  const another = randomBytes(32).toString('hex')
+  const asOwner = (path, options={}) => send(path, {token:c.invite,...options})
+  const mine = (options={}) => asOwner('records',options)
+  const firstInput = submission(c.question,{text:'首版内容',contributor:'同名'},files)
+  await asOwner('intake',{data:firstInput,owner:null,status:403})
+  const mineId = (await asOwner('intake',{data:firstInput})).id
+  const otherId = (await asOwner('intake',{data:submission(c.question,{text:'保密资料',contributor:'同名'}),owner:another})).id
+  const personal = 'records/'+mineId
+  const one = await asOwner(personal)
+  assert.equal(one.version,1)
+  assert.equal(one.ownerDigest,undefined)
+  assert.equal(one.requestKey,undefined)
+  assert.deepEqual((await mine()).map(r=>r.id),[mineId])
+  assert.deepEqual((await mine({owner:another})).map(r=>r.id),[otherId])
+  await mine({owner:null,status:403})
+  await asOwner(personal,{owner:another,status:404})
+  await asOwner(personal,{token:b.invite,status:404})
+  const original = one.files.find(f=>f.filename===files[0][0])
+  const retained = one.files.find(f=>f.filename===files[1][0])
+  const originalPath = personal+'/'+original.id
+  const previewPath = personal+'/'+retained.id+'?preview=1'
+  assert.deepEqual((await asOwner(previewPath,{raw:true})).content,png)
+  await asOwner(originalPath,{owner:another,status:404})
+  const modify = (rev,extra={})=>submission(c.question,{editId:mineId,revision:rev,keep:JSON.stringify([retained.id]),
+    contributor:'同名',text:'第二版正文',testQuestion:'修改的问题',expected:'修改的答案',...extra},[['新版.txt',Buffer.from('新版')]])
+  await asOwner('intake',{data:modify(1),owner:another,status:404})
+  await asOwner('intake',{data:modify(1,{keep:JSON.stringify([randomUUID()])}),status:400})
+  const retryKey=randomUUID()
+  const changed=await asOwner('intake',{data:modify(1,{requestKey:retryKey})})
+  assert.equal(changed.id,mineId)
+  assert.equal((await asOwner('intake',{data:modify(1,{requestKey:retryKey})})).repeat,true)
+  await asOwner('intake',{data:modify(1),status:409})
+  const second=await asOwner(personal)
+  assert.equal(second.version,2)
+  assert.equal(second.files.length,2)
+  assert.equal(second.status,'modified')
+  assert.equal(second.versions.length,1)
+  assert.equal(second.versions[0].text,'首版内容')
+  assert.equal(second.versions[0].files.length,2)
+  assert.equal(second.testQuestion,'修改的问题')
+  assert.equal(second.expected,'修改的答案')
+  assert.deepEqual((await asOwner(originalPath,{raw:true})).content,files[0][1])
+  const issueViewer=async(issue,viewerRev)=>post(c.path+'/viewer',{issue,viewerRev})
+  await issueViewer(true,0)
+  const detail=await c.detail()
+  assert.equal(token(detail.link,'/fill'),c.invite)
+  const viewer=detail.viewerLink.split('~view.')[1]
+  assert(viewer)
+  assert.equal((await mine({viewer})).length,2)
+  await asOwner(originalPath,{viewer,status:404})
+  assert.deepEqual((await asOwner(previewPath,{viewer,raw:true})).content,png)
+  await asOwner(personal,{viewer,data:{action:'withdraw',revision:2},status:403})
+  await asOwner('intake',{viewer,data:modify(2),status:403})
+  await asOwner(personal,{data:{action:'confirm',revision:2},status:403})
+  const adminEntry = 'entries/'+mineId
+  await post(adminEntry,{action:'confirm',revision:2})
+  await asOwner('intake',{data:modify(3),status:409})
+  await asOwner(personal,{data:{action:'withdraw',revision:3},status:409})
+  await asOwner(personal,{data:{action:'request',revision:3,note:'更新服务说明'}})
+  assert.equal((await get(adminEntry)).status,'requested')
+  await post(adminEntry,{action:'reopen',revision:4})
+  await post(adminEntry,{action:'supplement',revision:5,note:'请补充有效期'})
+  assert.equal((await asOwner(personal)).note,'请补充有效期')
+  assert(!JSON.stringify(await c.form()).includes('请补充有效期'))
+  const downloadArchive=async()=>archiveEntries((await send(c.path+'/archive',{admin:true,raw:true})).content)
+  const currentArchive=await downloadArchive()
+  const manifestNow=currentArchive.get('资料清单.json').toString()
+  assert(manifestNow.includes('第二版正文')&&!manifestNow.includes('首版内容')&&!manifestNow.includes('原始说明.txt'))
+  await asOwner(personal,{data:{action:'withdraw',revision:6}})
+  assert.equal((await asOwner(personal)).status,'withdrawn')
+  assert.equal((await get(adminEntry)).versions.length,1)
+  await asOwner('intake',{data:modify(7),status:409})
+  assert.equal((await mine({viewer})).length,1)
+  await asOwner(previewPath,{viewer,status:404})
+  assert(!(await downloadArchive()).get('资料清单.json').toString().includes('第二版正文'))
+  assert.equal((await get('inbox?project='+c.id)).count,1)
+  assert.equal((await c.detail()).entries,1)
+  await issueViewer(false,1)
+  await mine({viewer,status:403})
+  assert.equal((await c.detail()).link,detail.link)
+  await post(c.path+'/close',{revision:detail.revision})
+  await mine({status:410})
+  await asOwner(originalPath,{status:410})
   await post('logout', {})
   await send('projects', { admin: true, status: 401 })
 })

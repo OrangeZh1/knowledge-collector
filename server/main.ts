@@ -16,6 +16,9 @@ const assets:Record<string,string>={'/app.js':'text/javascript','/admin.js':'tex
 routes['/storage']='云存储'
 assets['/storage.js']='text/javascript'
 assets['/storage.css']='text/css'
+assets['/records.js']='text/javascript'
+assets['/drafts.js']='text/javascript'
+assets['/records.css']='text/css'
 configured()
 loadStorageSettings()
 checkStorage()
@@ -24,6 +27,7 @@ await db.$connect()
 async function schemaReady(){
  try{
   await db.$queryRawUnsafe('SELECT p.reviewRev,p.reviewExpires,q.followup,e.testQuestion,e.expected,a.digest,s.visible,l.token,g.action FROM Project p JOIN Question q JOIN Entry e JOIN Attachment a JOIN Sample s JOIN Login l JOIN Log g LIMIT 0')
+  await db.$queryRawUnsafe('SELECT p.viewerRev,p.viewerEnabled,e.ownerDigest,e.revision,e.version,e.status,e.note,e.updatedAt,m.fileIds,a.active FROM Project p JOIN Entry e JOIN EntryVersion m JOIN Attachment a LIMIT 0')
   return true
  }catch{return false}
 }

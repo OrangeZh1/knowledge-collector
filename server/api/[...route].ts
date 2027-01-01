@@ -1,11 +1,12 @@
 import { z } from 'zod'
 import { Prisma } from '@prisma/client'
+import {activeEntries,entryFields,history,ownerOf,parseEntry,recordScope,repeated,saveEntry,transitionEntry,viewerLink} from '../utils/records.ts'
 import { Readable } from 'node:stream'
 import { access } from 'node:fs/promises'
 import { extname } from 'node:path'
 import { ZipFile } from 'yazl'
 import QRCode from 'qrcode'
-import { defineEventHandler,createError,getRequestURL,setResponseHeader,getRequestHeader,readBody,sendStream,setResponseHeaders,getQuery } from 'h3'
+import { defineEventHandler,createError,getRequestURL,setResponseStatus,setResponseHeader,getRequestHeader,readBody,sendStream,setResponseHeaders,getQuery } from 'h3'
 import { db, configured, checkOrigin, login, logout, hasSession, requireThat, projectView, tokenFor, field,uuid,origin,day,throttle,checkAccess,privatePath,sign,equal } from '../utils/collector.ts'
 import { receive, cleanName } from '../utils/upload.ts'
 import { kodoEnabled, ticket, validateReceipts, cloudParts, readAttachment, isCloud, displayKind } from '../utils/kodo.ts'
@@ -21,8 +22,7 @@ const form=z.object({
  days:z.number().int().min(1).max(365),
  questions:z.array(z.object({label:field(80),prompt:z.string().trim().max(1200)})).min(1).max(30)
 })
-const structure={questions:{orderBy:{position:'asc' as const},include:{_count:{select:{entries:true}}}}}
-const entryFields={id:true,contributor:true,createdAt:true,text:true,testQuestion:true,expected:true,files:{select:{id:true,filename:true,kind:true,size:true,digest:true}},question:{select:{id:true,label:true,project:{select:{id:true,company:true,title:true}}}}}
+const structure={questions:{orderBy:{position:'asc' as const},include:{_count:{select:{entries:{where:activeEntries}}}}}}
 const reviewKey=(p:{id:string,reviewRev:number})=>p.id+'.'+sign('review:'+p.id+':'+p.reviewRev)
 const download=(filename:string)=>"attachment; filename*=UTF-8''"+encodeURIComponent(cleanName(filename))
 const actionNames={close:'关闭采集',open:'重新开放',rotate:'重置链接',extend:'延长有效期'}
@@ -59,12 +59,28 @@ export default defineEventHandler(async(event)=>{
     })
     return {ok:true}
   }
-  if(path==='intake'||path==='upload-ticket'){
+  if(path==='intake'||path==='upload-ticket'||scope==='records'){
    const token=getRequestHeader(event,'x-form-key')||''
    requireThat(/^[a-f0-9-]{36}\.[a-zA-Z0-9_-]{43}$/.test(token),'链接不完整，请使用原始采集链接',404)
    const where={id:uuid(token.split('.')[0])}
    const p=await db.project.findUnique({where,include:structure})
    checkAccess(p,token)
+   if(scope==='records'){
+    const where=recordScope(event,p)
+    const viewer=!!getRequestHeader(event,'x-view-key')
+    throttle('records:'+p.id,500)
+    if(!id&&!post)return normalizeFiles(await db.entry.findMany({where,select:entryFields,orderBy:{updatedAt:'desc'}}))
+    const rowId=uuid(id)
+    if(action&&!post){
+     const file=await db.attachment.findFirst({where:{id:uuid(action),entryId:rowId,...(viewer?{active:true}:{}),entry:where}})
+     requireThat(file,'找不到附件',404)
+     return await sendFile(event,file,getQuery(event).preview==='1')
+    }
+    requireThat(!viewer&&!action,'该链接仅供查看',403)
+    if(!post)return await history({id:rowId,...where})
+    return await transitionEntry(rowId,await readBody(event),{p,ownerDigest:ownerOf(event,p)})
+   }
+   if(post)ownerOf(event,p)
    if(path==='upload-ticket'){
     requireThat(post,'需要 POST 请求',405)
     throttle('tickets:'+p.id,600)
@@ -77,36 +93,33 @@ export default defineEventHandler(async(event)=>{
    const fields=cloud?.fields??local!.fields
    let keep=false
    try{
-    const f=z.object({questionId:z.coerce.number().int().positive(),contributor:z.string().trim().max(80).default(''),text:z.string().trim().max(30000).default(''),testQuestion:z.string().trim().max(500).default(''),expected:z.string().trim().max(3000).default(''),requestKey:z.string().uuid()}).parse(fields)
-    requireThat(p.questions.some(q=>q.id===f.questionId),'栏目不属于这份采集表')
-    if(cloud){
-     const old=await db.entry.findUnique({where:{questionId_requestKey:{questionId:f.questionId,requestKey:f.requestKey}}})
-     if(old)return {id:old.id,repeat:true}
+    const input=parseEntry(fields)
+    const owner=ownerOf(event,p)
+    requireThat(p.questions.some(q=>q.id===input.data.questionId),'栏目不属于这份采集表')
+    const existing=await repeated(db,input,owner)
+    if(existing)return {id:existing,repeat:true}
+    if(input.editId){
+     const entry=await db.entry.findFirst({where:{id:input.editId,ownerDigest:owner,questionId:input.data.questionId},select:{revision:true,status:true}})
+     requireThat(entry,'无权修改此记录',404)
+     requireThat(entry.revision===input.revision&&['submitted','modified','supplement'].includes(entry.status),'记录已更新或已锁定，请重新查看',409)
     }
-    const parts=cloud?await cloudParts(cloud.items):local!.parts
-    requireThat(parts.length||f.text||(f.testQuestion&&f.expected),'请填写文字或添加附件')
-    const result=await db.$transaction(async tx=>{
-     const changed=await tx.project.updateMany({where:{...where,closed:false,revision:p.revision,expires:{gt:new Date()}},data:{updatedAt:new Date()}})
-     requireThat(changed.count,'采集链接已失效',410)
-     const old=await tx.entry.findUnique({where:{questionId_requestKey:{questionId:f.questionId,requestKey:f.requestKey}}})
-     if(old)return {id:old.id,repeat:true}
-     const saved=await tx.entry.create({data:{...f,files:{create:parts}}})
-     await tx.question.update({where:{id:f.questionId},data:{followup:''}})
-     await tx.log.create({data:{action:'收到资料',subject:p.company+' / '+p.questions.find(q=>q.id===f.questionId)!.label.slice(0,24)}})
-     return {id:saved.id,repeat:false}
-    })
+    const result=await saveEntry(p,input,owner,cloud?await cloudParts(cloud.items):local!.parts)
     keep=!result.repeat
     return result
    }finally{if(!keep&&local)await local.cleanup()}
   }
   requireThat(await hasSession(event),'请登录管理后台',401)
+  if(scope==='entries'&&id&&!action){
+   if(post)return await transitionEntry(uuid(id),await readBody(event))
+   return await history({id:uuid(id)})
+  }
   if(path==='storage')return await storageSettings(event)
   if(path==='projects'&&!post){
    const rows=await db.project.findMany({include:structure,orderBy:{updatedAt:'desc'}})
    const [files,bytes,recent,entryCount]=await Promise.all([
-    db.attachment.count(),db.attachment.aggregate({_sum:{size:true}}),
-    db.entry.findMany({select:{id:true,createdAt:true,contributor:true,question:{select:{label:true,project:{select:{company:true,id:true}}}},_count:{select:{files:true}}},orderBy:{createdAt:'desc'},take:6}),
-    db.entry.count()
+    db.attachment.count({where:{active:true,entry:activeEntries}}),db.attachment.aggregate({where:{active:true,entry:activeEntries},_sum:{size:true}}),
+    db.entry.findMany({where:activeEntries,select:{id:true,createdAt:true,contributor:true,question:{select:{label:true,project:{select:{company:true,id:true}}}},_count:{select:{files:{where:{active:true}}}}},orderBy:{updatedAt:'desc'},take:6}),
+    db.entry.count({where:activeEntries})
    ])
    return {projects:rows.map(projectView),files,bytes:bytes._sum.size||0,recent,entryCount}
   }
@@ -137,7 +150,16 @@ export default defineEventHandler(async(event)=>{
     const rows=await db.entry.findMany({where:{question:{projectId:p.id}},select:entryFields,orderBy:{createdAt:'desc'}})
     const samples=await db.sample.findMany({where:{projectId:p.id},orderBy:{createdAt:'asc'}})
     const reviewLink=p.reviewExpires&&p.reviewExpires>new Date()?origin+'/review#'+reviewKey(p):null
-    return {...projectView(p),intro:p.intro,questions:p.questions,rows:normalizeFiles(rows),link:origin+'/fill#'+tokenFor(p),samples,reviewLink,reviewExpires:p.reviewExpires}
+    return {...projectView(p),intro:p.intro,questions:p.questions,rows:normalizeFiles(rows),link:origin+'/fill#'+tokenFor(p),viewerLink:viewerLink(p),viewerRev:p.viewerRev,samples,reviewLink,reviewExpires:p.reviewExpires}
+   }
+   if(post&&action==='viewer'){
+    const data=z.object({issue:z.boolean(),viewerRev:z.number().int()}).parse(await readBody(event))
+    await db.$transaction(async tx=>{
+     const result=await tx.project.updateMany({where:{...where,viewerRev:data.viewerRev,revision:p.revision,...(data.issue?{closed:false,expires:{gt:new Date()}}:{})},data:{viewerEnabled:data.issue,viewerRev:{increment:1}}})
+     requireThat(result.count,'授权已变化或采集已关闭，请刷新',409)
+     await tx.log.create({data:{action:data.issue?'授权负责人查看':'关闭负责人查看',subject:p.company}})
+    })
+    return {ok:true}
    }
    if(post&&action==='samples'){
     const s=z.object({query:field(500),answer:field(14000),source:field(500)}).parse(await readBody(event))
@@ -160,7 +182,7 @@ export default defineEventHandler(async(event)=>{
     return {ok:true}
    }
    if(!post&&action==='archive'){
-    const data=await db.project.findUniqueOrThrow({where,include:{questions:{orderBy:{position:'asc'},include:{entries:{orderBy:{createdAt:'asc'},include:{files:true}}}}}})
+    const data=await db.project.findUniqueOrThrow({where,include:{questions:{orderBy:{position:'asc'},include:{entries:{where:activeEntries,orderBy:{createdAt:'asc'},include:{files:{where:{active:true}}}}}}}})
     const samples=await db.sample.findMany({where:{projectId:p.id}})
     for(const question of data.questions)for(const entry of question.entries)for(const file of entry.files){
      if(!isCloud(file))await access(privatePath(file.id))
@@ -190,7 +212,7 @@ export default defineEventHandler(async(event)=>{
         })
         files.push({name:file.filename,path:target,sha256:file.digest,bytes:file.size})
        }
-       items.push({id:e.id,source:e.contributor,submitted:e.createdAt,text:e.text,testQuestion:e.testQuestion,expected:e.expected,files})
+       items.push({id:e.id,source:e.contributor,submitted:e.createdAt,updated:e.updatedAt,version:e.version,status:e.status,text:e.text,testQuestion:e.testQuestion,expected:e.expected,files})
       }
       index.push({name:q.label,prompt:q.prompt,followup:q.followup,items})
     }
@@ -211,7 +233,7 @@ export default defineEventHandler(async(event)=>{
    if(post){
     const op=z.enum(['close','open','rotate','extend']).parse(action)
     const v=z.object({revision:z.number(),days:z.number().int().min(1).max(365).optional()}).parse(await readBody(event))
-    const change=op==='close'?{closed:true}:op==='rotate'?{revision:{increment:1}}:op==='open'?{closed:false,expires:new Date(Date.now()+(v.days||30)*day),revision:{increment:1}}:{expires:new Date(Math.max(+p.expires,Date.now())+(v.days||30)*day)}
+    const change=op==='close'?{closed:true,viewerEnabled:false}:op==='rotate'?{revision:{increment:1},viewerEnabled:false}:op==='open'?{closed:false,viewerEnabled:false,expires:new Date(Date.now()+(v.days||30)*day),revision:{increment:1}}:{expires:new Date(Math.max(+p.expires,Date.now())+(v.days||30)*day)}
     await db.$transaction(async tx=>{
       const updated=await tx.project.updateMany({where:{...where,revision:v.revision,updatedAt:p.updatedAt},data:change})
       requireThat(updated.count,'任务已变化，请刷新后重试',409)
@@ -224,12 +246,12 @@ export default defineEventHandler(async(event)=>{
     const q=getQuery(event)
     const page=z.coerce.number().int().min(1).max(99999).parse(q.page||1)
     const keyword=String(q.q||'').trim().slice(0,80)
-    const where:Prisma.EntryWhereInput={
+    const where:Prisma.EntryWhereInput={...activeEntries,
      ...(q.project?{question:{projectId:uuid(q.project)}}:{}),
      ...(keyword?{OR:[{contributor:{contains:keyword}},{text:{contains:keyword}},{question:{label:{contains:keyword}}},{files:{some:{filename:{contains:keyword}}}},{question:{project:{company:{contains:keyword}}}}]}:{})
     }
     const [count,rows,projects]=await Promise.all([
-     db.entry.count({where}),db.entry.findMany({where,orderBy:{createdAt:'desc'},select:entryFields,skip:(page-1)*12,take:12}),
+     db.entry.count({where}),db.entry.findMany({where,orderBy:{updatedAt:'desc'},select:entryFields,skip:(page-1)*12,take:12}),
      db.project.findMany({select:{id:true,company:true,title:true},orderBy:{updatedAt:'desc'}})
     ])
     return {rows:normalizeFiles(rows),projects,count}
@@ -237,21 +259,27 @@ export default defineEventHandler(async(event)=>{
   if(scope==='files'&&id&&!post){
     const f=await db.attachment.findUnique({where:{id:uuid(id)}})
     requireThat(f,'找不到原始文件',404)
+    return await sendFile(event,f,action==='preview')
+  }
+  if(path==='logs'&&!post)return await db.log.findMany({orderBy:{id:'desc'},take:500})
+  throw createError({statusCode:404,message:'接口不存在'})
+ } catch(error:any){
+  if(error instanceof z.ZodError)throw createError({statusCode:400,message:'请检查填写内容及长度'})
+  if(error.statusCode&&error.statusCode<500){
+   setResponseStatus(event,error.statusCode)
+   return {message:error.name==='H3Error'&&!error.unhandled?error.message:'请检查提交内容'}
+  }
+  console.error('collector request error',error.code||error.name)
+  throw createError({statusCode:503,message:'服务暂时不可用，请联系管理员'})
+ }
+})
+async function sendFile(event:import('h3').H3Event,f:import('@prisma/client').Attachment,preview:boolean){
     if(!isCloud(f))await access(privatePath(f.id))
     const content=await readAttachment(f)
-    const inline=action==='preview'&&displayKind(f.kind)==='image'
+    const inline=preview&&displayKind(f.kind)==='image'
     const mime=extname(f.filename).toLowerCase().slice(1).replace(/^jpg$/,'jpeg')
     setResponseHeaders(event,{'Content-Type':inline?'image/'+mime:'application/octet-stream','Content-Disposition':inline?'inline':download(f.filename),'Content-Length':String(f.size),'Content-Security-Policy':"default-src 'none'; sandbox"})
     event.node.res.once('close',()=>content.destroy())
     try{return await sendStream(event,content)}
     catch(error){if(event.node.res.headersSent){event.node.res.destroy();return}throw error}
   }
-  if(path==='logs'&&!post)return await db.log.findMany({orderBy:{id:'desc'},take:500})
-  throw createError({statusCode:404,message:'接口不存在'})
- } catch(error:any){
-  if(error instanceof z.ZodError)throw createError({statusCode:400,message:'请检查填写内容及长度'})
-  if(error.statusCode&&error.statusCode<500)throw error
-  console.error('collector request error',error.code||error.name)
-  throw createError({statusCode:503,message:'服务暂时不可用，请联系管理员'})
- }
-})

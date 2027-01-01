@@ -40,11 +40,11 @@ function loginFailure(status){
  if(status===400)return '请检查账号和密码的填写格式'
  return '登录服务暂时不可用，请稍后再试'
 }
-export async function api(route,data,token,signal){
+export async function api(route,data,token,signal,identity={}){
  const current=epoch
  if(!signal&&data===undefined)signal=activeRead.signal
  const multi=data instanceof FormData
- const response=await fetch('/api/'+route,{method:data===undefined?'GET':'POST',signal,headers:{'X-Collector':'1',...(multi?{}:{'Content-Type':'application/json'}),...(token?{'X-Form-Key':token}:{})},body:multi?data:JSON.stringify(data)})
+ const response=await fetch('/api/'+route,{method:data===undefined?'GET':'POST',signal,headers:{'X-Collector':'1',...identity,...(multi?{}:{'Content-Type':'application/json'}),...(token?{'X-Form-Key':token}:{})},body:multi?data:JSON.stringify(data)})
  const result=await response.json().catch(()=>null)
  if(current!==epoch)throw new DOMException('页面已切换','AbortError')
  if(route==='login'&&(!response.ok||result?.logged!==true))throw Error(loginFailure(response.status))
