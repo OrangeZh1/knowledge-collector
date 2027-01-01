@@ -6,8 +6,8 @@ export async function storagePage(page){
  const state=await api('storage')
  if(generation!==version)return
  function render(s){
-  const host=s.bucket+'.s3.cn-south-1.qiniucs.com'
-  page.innerHTML=`<div class="between heading"><h1>云存储</h1><span class="tag ${s.enabled?'good':''}">${s.enabled?'七牛云 Kodo 已启用':'当前使用本地存储'}</span></div>
+  const host=s.bucket?'https://'+s.bucket+'.s3.cn-south-1.qiniucs.com':'暂未配置空间'
+  page.innerHTML=`<div class="between heading"><h1>云存储</h1><span class="tag ${s.enabled?'good':''}">${s.enabled?'七牛云 Kodo 已启用':s.production?'仅接收文字':'当前使用本地存储'}</span></div>
   <div class="storage-layout">
    <section class="card pad">
     <header class="line"><span class="tile">${icon('cloud',22)}</span><div><h2>七牛云 Kodo</h2><small>华南 · 广东（cn-south-1）</small></div></header>
@@ -28,12 +28,12 @@ export async function storagePage(page){
    <section class="card pad stack">
     <h2>当前配置</h2>
     <dl>
-     <div><dt>新附件位置</dt><dd>${s.enabled?'七牛云 Kodo':'本地私有目录'}</dd></div>
+     <div><dt>新附件位置</dt><dd>${s.enabled?'七牛云 Kodo':s.production?'未启用':'本地私有目录'}</dd></div>
      <div><dt>附件主密钥</dt><dd>${s.masterReady?'已配置':'未配置'}</dd></div>
      <div><dt>配置来源</dt><dd>${s.fromFile?'后台加密配置':'服务器环境'}</dd></div>
      ${s.savedAt?`<div><dt>更新时间</dt><dd>${format(s.savedAt)}</dd></div>`:''}
     </dl>
-    <div><h3>S3 访问地址</h3><p class="storage-domain">https://${esc(host)}</p></div>
+    <div><h3>S3 访问地址</h3><p class="storage-domain">${esc(host)}</p></div>
     <div class="muted storage-hints"><p>客户端先加密再上传，原件通过管理台下载或导出。</p><p>连接检测仅查询空间访问权限，不写入文件。检测通过后仍需单独验证上传与下载。</p><p>已保存的后台配置优先于环境变量。请备份配置文件及两把服务器密钥，避免原件无法恢复。</p></div>
    </section>
   </div>`

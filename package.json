@@ -1,6 +1,12 @@
 {
   "name": "knowledge-collector",
   "private": true,
+  "description": "自托管的企业知识采集台，支持分次填报、附件归档、版本审核与问答效果验收",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/OrangeZh1/knowledge-collector.git"
+  },
   "version": "0.1.0",
   "type": "module",
   "scripts": {

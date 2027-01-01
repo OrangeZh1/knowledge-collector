@@ -31,7 +31,7 @@ function masterReady(){
 
 function snapshot(){
  return saved??{
-  bucket:env.KODO_BUCKET||'qiknow',enabled:kodoEnabled,revision:'environment',savedAt:'',
+  bucket:env.KODO_BUCKET||'',enabled:kodoEnabled,revision:'environment',savedAt:'',
   accessKeyId:env.KODO_ACCESS_KEY||'',secretAccessKey:env.KODO_SECRET_KEY||''
  }
 }
