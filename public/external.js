@@ -57,7 +57,7 @@ export async function mount(){
     for(const [id,d] of state.edits)edits.set(id,{files:[],uploads:new Map(),...d})
     if(sections().some(q=>q.id===state.active)&&!sections().some(q=>q.followup))active=state.active
    }
-   device.watch(()=>pending().length||edits.size||custom.some(q=>!q.filled)||client?
+   device.watch(()=>pending().length||edits.size||custom.some(q=>!q.filled)?
     {active,client,custom,drafts:[...drafts],edits:[...edits]}:null)
    if(device.isPersonal)return openRecords()
   }
@@ -74,7 +74,7 @@ function render(){
  <section class="cover"><div class="cover-content"><div class="line">${icon('building-2',16)}${esc(task.company)}</div>
  <h1>${esc(task.title)}</h1><p class="break">${esc(task.intro)}</p>${preview?'':`<p class="deadline">${icon('clock-3',15)} 截止 ${format(task.expires)}</p>`}</div><img src="/folder.png" alt=""></section>
  ${lastReceipt?.error?`<div class="warnbox break" role="alert">${esc(lastReceipt.error)}</div>`:
-   lastReceipt?.success?`<div class="receipt" role="status">${icon('circle-check')}<span class="flex">${esc(lastReceipt.success)}</span></div>`:''}
+   lastReceipt?.success?`<div class="receipt" role="status">${icon('circle-check')}<span class="flex">${esc(lastReceipt.success)}</span>${preview?'':'<button id="view-receipt" class="link">查看记录</button>'}</div>`:''}
  <div class="fillbody">
  <div class="card pad filllist"><div class="between"><h2>采集目录</h2><small>${done} / ${list.length} 已填</small></div><progress value="${done}" max="${list.length}"></progress><div class="choices">
  ${list.map((x,i)=>`<button data-cat="${x.id}" aria-pressed="${active===x.id}" class="filter-row"><span class="step-num">${String(i+1).padStart(2,'0')}</span><span class="flex">${esc(x.label)}</span><span data-ind="${x.id}">${x.followup?'<span class="tag warn">待补</span>':x.filled?icon('circle-check',17):active===x.id?icon('chevron-right',16):''}</span></button>`).join('')}
@@ -95,12 +95,14 @@ function render(){
  <details ${d.testQuestion||d.expected?'open':''} class="optional"><summary>验收问题与期望回答（选填）</summary>
  <div class="stack space"><label>学员或代理可能怎么问？<textarea rows="2" name="testQuestion" maxlength="500" placeholder="例如，距离开课还有 36 小时，能预约吗？">${esc(d.testQuestion)}</textarea></label>
  <label>理想的回答要包含哪些要点？<textarea name="expected" rows="3" maxlength="3000" placeholder="例如，需提前 48 小时预约，建议向门店咨询下一场。">${esc(d.expected)}</textarea></label></div></details>
+ <progress class="upload-meter" hidden max="100" id="upload-meter"></progress>
  <div class="muted" id="transfer" aria-live="polite">可切换栏目继续填写，完成后再统一提交。同一链接可多次补充。</div>
  <div class="end"><button type="button" id="next">下一栏目 ${icon('arrow-right',15)}</button><button class="primary big" type="submit">${icon('send',17)}${q.filled?'提交补充资料':'提交本栏目'}</button></div>
  </form></div></main>`
  const form=$('#submit')
  if(!preview){
   $('#my-records').onclick=e=>run(e.currentTarget,openRecords)
+  if($('#view-receipt'))$('#view-receipt').onclick=$('#my-records').onclick
   $('#discard').onclick=()=>{
    modal('清空本栏草稿','<p>只清除本机当前栏目的草稿，不影响已提交资料。</p><div class="end space"><button class="danger" id="discard-confirm">确认清空</button></div>')
    $('#discard-confirm').onclick=()=>{
@@ -170,7 +172,7 @@ async function send(rows,btn){
  if(weak)return toast('请补全“'+weak.label+'”的问答，或添加文字、附件',true)
  await run(btn,async()=>{
   sending=true
-  const previous=active,controls=$$('#my-records,#submit input,#submit textarea,#submit button,[data-cat],#all,#new-topic')
+  const previous=active,controls=$$('#my-records,#view-receipt,#submit input,#submit textarea,#submit button,[data-cat],#all,#new-topic')
   controls.forEach(el=>el.disabled=true)
   let ok=0,receipt=''
   try{
@@ -189,13 +191,16 @@ async function send(rows,btn){
       const fields={questionId:String(q.custom?(extra?.id||task.questions[0].id):q.id),requestKey:d.requestKey,contributor:client,
        text:prefix+continuation+d.text,testQuestion:d.testQuestion,expected:d.expected}
       let body
-      const progress=note=>{
+      const progress=(note,value)=>{
+       const bar=$('#upload-meter')
+       bar.hidden=value===undefined
+       if(!bar.hidden)bar.value=value
        $('#transfer').textContent=q.label+'　'+note
        if(btn.id==='all')$('#all span').textContent='正在提交 '+(ok+1)+' / '+rows.length
       }
       if(task.kodo){
         const receipts=[]
-        for(const file of batch)receipts.push(await uploadCloud(file,fields,d,progress))
+        for(const file of batch)receipts.push(await uploadCloud(file,fields,d,progress,receipts.length,batch.length))
         body={...fields,receipts}
       }else{
         body=new FormData()
@@ -231,7 +236,7 @@ async function send(rows,btn){
   }
  })
 }
-async function uploadCloud(file,fields,d,progress){
+async function uploadCloud(file,fields,d,progress,offset,total){
  let state=d.uploads.get(file)
  if(!state||state.requestKey!==fields.requestKey||state.until<Date.now()+10000){
   const ticket=await request('upload-ticket',{name:file.name,size:file.size,questionId:Number(fields.questionId),requestKey:fields.requestKey})
@@ -242,7 +247,8 @@ async function uploadCloud(file,fields,d,progress){
  const parts=ticket.parts||[ticket]
  while(state.index<parts.length){
   const i=state.index,part=parts[i]
-  progress('上传 '+file.name+(parts.length>1?'（'+(i+1)+' / '+parts.length+'）':''))
+  const report=()=>progress('附件 '+(offset+1)+' / '+total+'　'+file.name+(parts.length>1?'（分片 '+(i+1)+' / '+parts.length+'）':''),Math.round(100*(offset+state.index/parts.length)/total))
+  report()
   const segment=ticket.parts?file.slice(i*ticket.chunkSize,(i+1)*ticket.chunkSize):file
   const k=await crypto.subtle.importKey('raw',b64(part.fileKey),{name:'AES-GCM'},false,['encrypt'])
   const ciphertext=await crypto.subtle.encrypt({name:'AES-GCM',iv:b64(part.iv),additionalData:new TextEncoder().encode(part.key)},k,await segment.arrayBuffer())
@@ -250,7 +256,7 @@ async function uploadCloud(file,fields,d,progress){
   data.append('token',part.token);data.append('key',part.key);data.append('file',new Blob([ciphertext],{type:'application/octet-stream'}),'upload.bin')
   const response=await fetch(ticket.endpoint,{method:'POST',body:data,credentials:'omit',redirect:'error'})
   if(!response.ok&&response.status!==614)throw Error('云端上传中断，请检查网络后重试')
-  state.index++;save(true)
+  state.index++;report();save(true)
  }
  return ticket.receipt
 }
@@ -309,7 +315,7 @@ async function commitEdit(row,d,progress){
  let body
  if(task.kodo){
   const receipts=[]
-  for(const f of d.files)receipts.push(await uploadCloud(f,fields,d,progress))
+  for(const f of d.files)receipts.push(await uploadCloud(f,fields,d,progress,receipts.length,d.files.length))
   body={...fields,receipts}
  }else{
   body=new FormData()

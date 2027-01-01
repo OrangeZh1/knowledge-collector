@@ -6,7 +6,7 @@ import { access } from 'node:fs/promises'
 import { extname } from 'node:path'
 import { ZipFile } from 'yazl'
 import QRCode from 'qrcode'
-import { defineEventHandler,createError,getRequestURL,setResponseStatus,setResponseHeader,getRequestHeader,readBody,sendStream,setResponseHeaders,getQuery } from 'h3'
+import { defineEventHandler,createError,isError,getRequestURL,setResponseStatus,setResponseHeader,getRequestHeader,readBody,sendStream,setResponseHeaders,getQuery } from 'h3'
 import { db, configured, checkOrigin, login, logout, hasSession, requireThat, projectView, tokenFor, field,uuid,origin,day,throttle,checkAccess,privatePath,sign,equal } from '../utils/collector.ts'
 import { receive, cleanName } from '../utils/upload.ts'
 import { kodoEnabled, ticket, validateReceipts, cloudParts, readAttachment, isCloud, displayKind } from '../utils/kodo.ts'
@@ -267,7 +267,7 @@ export default defineEventHandler(async(event)=>{
   if(error instanceof z.ZodError)throw createError({statusCode:400,message:'请检查填写内容及长度'})
   if(error.statusCode&&error.statusCode<500){
    setResponseStatus(event,error.statusCode)
-   return {message:error.name==='H3Error'&&!error.unhandled?error.message:'请检查提交内容'}
+   return {message:isError(error)&&!error.unhandled&&!error.cause?error.message:'请检查提交内容'}
   }
   console.error('collector request error',error.code||error.name)
   throw createError({statusCode:503,message:'服务暂时不可用，请联系管理员'})

@@ -33,3 +33,13 @@
  .draft-line{margin:0 0 -6px}
  #edit-record{gap:13px}
 }
+
+.record-meta{gap:14px}
+.upload-meter{width:100%;height:6px;accent-color:var(--indigo)}
+@media(max-width:640px){
+ .record-meta{align-items:flex-start;flex-direction:column;gap:12px}
+ .record-meta>.flex{flex:0 0 auto;width:100%}
+ .record-meta>.line{justify-content:space-between;width:100%}
+ .receipt{flex-wrap:wrap}
+ .receipt .flex{flex-basis:70%}
+}

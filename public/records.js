@@ -120,7 +120,7 @@ export function renderRecords({task,rows,viewer,device,request,fetchFile,refresh
  app.innerHTML='<header class="outside-header"><div class="public-title"><span class="brand"><img src="/mark.svg" width="36" height="36" alt="">知识采集台</span>'+
   (viewer?'<span class="tag">负责人 · 只读</span>':'<button id="fill-back">'+icon('arrow-left',16)+'返回填写</button>')+'</div></header>'+
   '<main class="public narrow"><section class="card pad stack"><div class="between"><h1>'+title+'</h1><button id="history-refresh" class="square" aria-label="刷新记录">'+icon('refresh-cw')+'</button></div>'+
-  '<div class="between"><div class="flex break">'+esc(task.company)+' · '+esc(task.title)+'</div>'+
+  '<div class="between record-meta"><div class="flex break">'+esc(task.company)+' · '+esc(task.title)+'</div>'+
   (viewer?'':'<div class="line">'+(rows.length?'<button id="personal-copy">'+icon('link',16)+'个人管理链接</button>':'')+'<button class="link" id="leave-device">换人填写</button></div>')+'</div></section>'+
   (rows.map(r=>'<article class="card pad my-record"><div class="between"><h2 class="flex break">'+esc(r.question.label)+'</h2>'+badge(r)+'</div>'+
    '<small class="break">'+esc(r.contributor||'未署名')+'　'+format(r.createdAt)+' 提交　·　第 '+r.version+' 版</small>'+
@@ -157,7 +157,7 @@ export function editRecord(row,{edits,save,commit,refresh,textOnly}){
   <div id="edit-files"></div>
   <label>验收问题<textarea rows="2" name="testQuestion" maxlength="500">${esc(d.testQuestion)}</textarea></label>
   <label>期望回答<textarea rows="3" name="expected" maxlength="3000">${esc(d.expected)}</textarea></label>
-  <small id="draft-status">${draft?'已恢复修改草稿':''}</small><div id="edit-progress" role="status"></div>
+  <small id="draft-status">${draft?'已恢复修改草稿':''}</small><div id="edit-progress" role="status"></div><progress class="upload-meter" hidden max="100" id="edit-meter"></progress>
   <div class="end"><button id="discard-edit" type="button">放弃修改</button><button type="submit" class="primary">保存修改</button></div>
  </form>`,true)
  const form=$('#edit-record')
@@ -195,7 +195,12 @@ export function editRecord(row,{edits,save,commit,refresh,textOnly}){
    controls.forEach(el=>el.disabled=true)
    const progress=$('#edit-progress')
    try{
-    await commit(row,d,note=>{progress.textContent=note})
+    await commit(row,d,(note,value)=>{
+     progress.textContent=note
+     const bar=$('#edit-meter')
+     bar.hidden=value===undefined
+     if(!bar.hidden)bar.value=value
+    })
     edits.delete(row.id);await save(true);dialog.close();toast('已保存新版本')
     await refresh()
    }finally{

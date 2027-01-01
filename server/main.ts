@@ -34,7 +34,7 @@ async function schemaReady(){
 let ready=await schemaReady(),retryAfter=Date.now()+5000
 app.use(eventHandler(async event=>{
  const path=getRequestURL(event).pathname
- setResponseHeaders(event,{'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','Cache-Control':'no-store','X-Frame-Options':'DENY',"Content-Security-Policy":"default-src 'self'; connect-src 'self' https://upload-z2.qiniup.com; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'"})
+ setResponseHeaders(event,{'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','Cache-Control':'no-store','X-Frame-Options':'DENY',"Content-Security-Policy":"default-src 'self'; connect-src 'self' https://upload-z2.qiniup.com; img-src 'self' blob: data:; frame-src blob:; style-src 'self' 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'"})
  if(!ready&&Date.now()>=retryAfter){retryAfter=Date.now()+5000;ready=await schemaReady()}
  if(!ready&&!assets[path]&&!path.startsWith('/lucide/')){
    const preview=['/fill','/review'].includes(path)&&getRequestURL(event).searchParams.get('preview')==='1'
